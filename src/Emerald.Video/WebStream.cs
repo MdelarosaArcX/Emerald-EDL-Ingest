@@ -58,6 +58,9 @@ public sealed class WebStream
     private object? _owner;
     private long _ownerSeen;
     private VideoFormat? _format;
+
+    /// <summary>The stereo pairs the stream carries: as many as air has, a track each. Another number restarts the encoder.</summary>
+    private int _pairs = 1;
     private FrameRegulator? _store;
     private int _generation;
     private long _seq;
@@ -131,11 +134,16 @@ public sealed class WebStream
             _owner = owner;
             _ownerSeen = now;
 
-            // Another format: the encoder is made again for it, on its own thread.
+            // Every pair air carries, a track each, so a player lists the languages. A frame with no
+            // sound (black from the playback deck) keeps what there is.
+            int pairs = audio is { Count: > 0 } ? Math.Clamp((audio.Count + 1) / 2, 1, WebStreamCommand.MaxPairs) : _pairs;
+
+            // Another format, or another number of pairs: the encoder is made again for it, on its own thread.
             if (_format is null || _format.Width != format.Width || _format.Height != format.Height ||
-                _format.FrameRate != format.FrameRate)
+                _format.FrameRate != format.FrameRate || pairs != _pairs)
             {
                 _format = format;
+                _pairs = pairs;
                 _store = null;
                 return;
             }
@@ -151,27 +159,38 @@ public sealed class WebStream
         Buffer.BlockCopy(frame, 0, copy, 0, format.FrameBytes);
 
         int samples = SampleRate / Math.Max(1, format.FrameRate);
-        var sound = new byte[samples * 4];
-
-        if (audio is { Count: > 0 })
-        {
-            short[] left = audio[0];
-            short[] right = audio.Count > 1 ? audio[1] : audio[0];
-            int n = Math.Min(samples, Math.Min(left.Length, right.Length));
-
-            for (int s = 0; s < n; s++)
-            {
-                int o = s * 4;
-                sound[o] = (byte)left[s];
-                sound[o + 1] = (byte)(left[s] >> 8);
-                sound[o + 2] = (byte)right[s];
-                sound[o + 3] = (byte)(right[s] >> 8);
-            }
-        }
+        byte[] sound = Interleave(audio, samples, _pairs);
 
         Interlocked.Increment(ref _offered);
         store.PushVideo(generation, seq, copy);
         store.PushAudio(generation, seq, sound);
+    }
+
+    /// <summary>
+    /// Air's channels as one run of interleaved 16-bit samples, <paramref name="pairs"/> pairs wide:
+    /// CH 1-2 first. A channel air does not have is silence; a single channel is both sides of the pair.
+    /// </summary>
+    internal static byte[] Interleave(IReadOnlyList<short[]>? audio, int samples, int pairs)
+    {
+        int channels = pairs * 2;
+        var sound = new byte[samples * channels * 2];
+        if (audio is not { Count: > 0 }) return sound;
+
+        for (int c = 0; c < channels; c++)
+        {
+            short[]? from = c < audio.Count ? audio[c] : c == 1 && audio.Count == 1 ? audio[0] : null;
+            if (from is null) continue;
+
+            int n = Math.Min(samples, from.Length);
+            for (int s = 0; s < n; s++)
+            {
+                int o = (s * channels + c) * 2;
+                sound[o] = (byte)from[s];
+                sound[o + 1] = (byte)(from[s] >> 8);
+            }
+        }
+
+        return sound;
     }
 
     /// <summary>An output going off air lets go of the stream at once, so the next one takes it straight away.</summary>
@@ -229,11 +248,13 @@ public sealed class WebStream
             // Air's format once something has been on air; 1080p25 black until then.
             VideoFormat format;
             FrameRegulator store;
+            int pairs;
 
             lock (_gate)
             {
                 _format ??= VideoFormats.Default;
                 format = _format;
+                pairs = _pairs;
                 _store = store = new FrameRegulator(format.FrameBytes, 2, 6, Math.Max(1, format.FrameRate / 2));
                 _generation = store.Reset();
                 _seq = 0;
@@ -243,7 +264,7 @@ public sealed class WebStream
 
             try
             {
-                why = SendOnce(ffmpeg, settings, format, store, ct, ref saidDown);
+                why = SendOnce(ffmpeg, settings, format, pairs, store, ct, ref saidDown);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -270,12 +291,12 @@ public sealed class WebStream
     }
 
     /// <summary>One run of the encoder, until it stops or the format changes. Why it stopped, if it is known.</summary>
-    private string? SendOnce(string ffmpeg, WebStreamSettings settings, VideoFormat format, FrameRegulator store,
+    private string? SendOnce(string ffmpeg, WebStreamSettings settings, VideoFormat format, int pairs, FrameRegulator store,
                              CancellationToken ct, ref bool saidDown)
     {
         string pipeName = $"emerald_web_{Environment.ProcessId}_{Guid.NewGuid():N}"[..40];
         int samples = SampleRate / Math.Max(1, format.FrameRate);
-        var silence = new byte[samples * 4];
+        var silence = new byte[samples * pairs * 2 * 2];
 
         using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
                                                    PipeOptions.Asynchronous, 0, 1 << 20);
@@ -289,7 +310,7 @@ public sealed class WebStream
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        foreach (string a in WebStreamCommand.Arguments(format, pipeName, settings.Url, settings.BitrateKbps, gpu))
+        foreach (string a in WebStreamCommand.Arguments(format, pipeName, settings.Url, settings.BitrateKbps, gpu, pairs))
             info.ArgumentList.Add(a);
 
         SetState("starting");
@@ -342,7 +363,8 @@ public sealed class WebStream
 
                     ActivityLog.Shared.Ok(LogSource.Playback,
                         $"IP STREAM sending air to {IpSource.Mask(settings.Url)} at {format.Name}, " +
-                        $"{settings.BitrateKbps} kbit/s, {(gpu?.Label ?? "H.264 on the CPU")}.",
+                        $"{settings.BitrateKbps} kbit/s, {(gpu?.Label ?? "H.264 on the CPU")}" +
+                        (pairs > 1 ? $", {pairs} audio tracks (CH 1-2 to CH {pairs * 2 - 1}-{pairs * 2}), a player picks the language." : "."),
                         @event: "webstream.sending");
                     SetState($"sending {format.Name}");
                 }
@@ -420,25 +442,45 @@ public static class WebStreamCommand
         }
     }
 
+    /// <summary>The most audio tracks the stream carries: the eight pairs a recording can hold.</summary>
+    public const int MaxPairs = 8;
+
     /// <summary>
-    /// UYVY on stdin and stereo 16-bit on the pipe, out as H.264 with AAC (for HLS) and Opus (for
-    /// WebRTC) to <paramref name="url"/>. A keyframe every second, no B-frames: what low-latency
-    /// HLS and WebRTC want.
+    /// UYVY on stdin and <paramref name="pairs"/> stereo pairs of 16-bit on the pipe, out as H.264 to
+    /// <paramref name="url"/>, with an AAC track for each pair (CH 1-2 first) - what HLS plays, and
+    /// what lets a player such as VLC list the languages and pick one - and CH 1-2 again as Opus,
+    /// for WebRTC, which takes only Opus. A keyframe every second, no B-frames: what low-latency HLS
+    /// and WebRTC want. RTMP carries one track only, so it gets CH 1-2 as AAC.
     /// </summary>
     public static IReadOnlyList<string> Arguments(VideoFormat format, string pipeName, string url, int bitrateKbps,
-                                                  ProxyEncoder? gpu)
+                                                  ProxyEncoder? gpu, int pairs = 1)
     {
         int rate = Math.Max(1, format.FrameRate);
         bitrateKbps = Math.Clamp(bitrateKbps, 500, 20000);
+        pairs = Math.Clamp(pairs, 1, MaxPairs);
+
+        string lower = url.Trim().ToLowerInvariant();
+        bool rtmp = lower.StartsWith("rtmp");
+        int tracks = rtmp ? 1 : pairs;
+
+        // One split of the sound: a pair each, and CH 1-2 once more for the Opus track.
+        int outs = rtmp ? 1 : tracks + 1;
+        var graph = new List<string> { $"[1:a]asplit={outs}" + string.Concat(Enumerable.Range(0, outs).Select(i => $"[s{i}]")) };
+        for (int t = 0; t < tracks; t++) graph.Add($"[s{t}]pan=stereo|c0=c{t * 2}|c1=c{t * 2 + 1}[p{t}]");
+        if (!rtmp) graph.Add($"[s{tracks}]pan=stereo|c0=c0|c1=c1[opus]");
 
         var a = new List<string>
         {
             "-hide_banner", "-nostats", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "uyvy422", "-s", $"{format.Width}x{format.Height}", "-r", rate.ToString(),
             "-i", "pipe:0",
-            "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", $@"\\.\pipe\{pipeName}",
-            "-map", "0:v", "-map", "1:a", "-map", "1:a",
+            "-f", "s16le", "-ar", "48000", "-ac", (pairs * 2).ToString(), "-i", $@"\\.\pipe\{pipeName}",
+            "-filter_complex", string.Join(";", graph),
+            "-map", "0:v",
         };
+
+        for (int t = 0; t < tracks; t++) a.AddRange(["-map", $"[p{t}]"]);
+        if (!rtmp) a.AddRange(["-map", "[opus]"]);
 
         if (gpu is not null)
         {
@@ -453,9 +495,12 @@ public static class WebStreamCommand
                         "-pix_fmt", "yuv420p"]);
         }
 
-        a.AddRange(["-c:a:0", "aac", "-b:a:0", "128k", "-c:a:1", "libopus", "-b:a:1", "128k", "-ar", "48000"]);
+        a.AddRange(["-c:a", "aac", "-b:a", "128k"]);
+        if (!rtmp) a.AddRange([$"-c:a:{tracks}", "libopus", $"-b:a:{tracks}", "128k"]);
+        a.AddRange(["-ar", "48000"]);
 
-        string lower = url.Trim().ToLowerInvariant();
+        // Named for the channels they came from, where the container keeps names.
+        for (int t = 0; t < tracks; t++) a.AddRange([$"-metadata:s:a:{t}", $"title=CH {t * 2 + 1}-{t * 2 + 2}"]);
 
         if (lower.StartsWith("rtsp")) a.AddRange(["-f", "rtsp", "-rtsp_transport", "tcp"]);
         else if (lower.StartsWith("rtmp")) a.AddRange(["-f", "flv"]);

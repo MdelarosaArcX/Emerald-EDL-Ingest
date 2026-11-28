@@ -90,8 +90,12 @@ public sealed class IpPreview : IDisposable
             }
             else
             {
+                // Every audio track it carries, for the meters: a pair each.
+                int tracks = IpReaderCommand.CountAudioTracks(ffmpeg, url, TimeSpan.FromSeconds(10), ct) ?? 1;
+                if (ct.IsCancellationRequested) return;
+
                 bool hadAudio = !noAudio;
-                stopped = ReadOnce(url, ffmpeg, ref noAudio, ct, out bool gotPicture);
+                stopped = ReadOnce(url, ffmpeg, Math.Min(tracks, IpReaderCommand.MaxTracks), ref noAudio, ct, out bool gotPicture);
 
                 if (ct.IsCancellationRequested) return;
                 if (hadAudio && noAudio && !gotPicture) continue;   // no sound: straight back without it
@@ -108,11 +112,11 @@ public sealed class IpPreview : IDisposable
     }
 
     /// <summary>One connection, until it stops. Why it stopped, if ffmpeg said.</summary>
-    private string? ReadOnce(string url, string ffmpeg, ref bool noAudio, CancellationToken ct, out bool gotPicture)
+    private string? ReadOnce(string url, string ffmpeg, int tracks, ref bool noAudio, CancellationToken ct, out bool gotPicture)
     {
         gotPicture = false;
         string pipeName = $"emerald_ippv_{Environment.ProcessId}_{Guid.NewGuid():N}"[..44];
-        bool withAudio = !noAudio;
+        bool withAudio = !noAudio && tracks > 0;
 
         using var pipe = withAudio
             ? new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1 << 18, 0)
@@ -126,7 +130,7 @@ public sealed class IpPreview : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        foreach (string a in IpReaderCommand.PreviewArguments(url, Width, Height, Fps, pipeName, withAudio)) info.ArgumentList.Add(a);
+        foreach (string a in IpReaderCommand.PreviewArguments(url, Width, Height, Fps, pipeName, withAudio ? tracks : 0)) info.ArgumentList.Add(a);
 
         using Process ff = Process.Start(info) ?? throw new InvalidOperationException("Could not start ffmpeg for the IP preview.");
         _ffmpeg = ff;
@@ -158,7 +162,7 @@ public sealed class IpPreview : IDisposable
         Thread? sound = null;
         if (pipe is not null)
         {
-            sound = new Thread(() => ReadSound(pipe, ct)) { IsBackground = true, Name = "IP preview sound" };
+            sound = new Thread(() => ReadSound(pipe, tracks, ct)) { IsBackground = true, Name = "IP preview sound" };
             sound.Start();
         }
 
@@ -180,7 +184,9 @@ public sealed class IpPreview : IDisposable
                     Volatile.Write(ref any, true);
                     gotPicture = true;
                     ReportFormat(new CaptureFormat("IP stream", Width, Height, Fps));
-                    Report("IP stream - live preview. Recording starts when Record is pressed.", false, log: false);
+                    Report("IP stream - live preview" +
+                           (!withAudio ? ", no sound" : tracks > 1 ? $", {tracks} audio tracks (CH 1-2 to CH {tracks * 2 - 1}-{tracks * 2})" : "") +
+                           ". Recording starts when Record is pressed.", false, log: false);
                 }
 
                 if (Publish(buffers[next])) next ^= 1;
@@ -199,10 +205,10 @@ public sealed class IpPreview : IDisposable
         return lastError;
     }
 
-    private void ReadSound(NamedPipeServerStream pipe, CancellationToken ct)
+    private void ReadSound(NamedPipeServerStream pipe, int tracks, CancellationToken ct)
     {
         using var reader = new SdiAudioReader(SdiAudioReader.MaxChannels, 25);
-        var chunk = new byte[ChunkSamples * 4];
+        var chunk = new byte[ChunkSamples * 4 * tracks];
 
         try
         {
@@ -211,7 +217,7 @@ public sealed class IpPreview : IDisposable
             while (!ct.IsCancellationRequested)
             {
                 pipe.ReadExactly(chunk);
-                reader.Load(chunk, chunk.Length, 2);
+                reader.Load(chunk, chunk.Length, tracks * 2);
 
                 try { Audio?.Invoke(reader); }
                 catch { /* a meter that throws must not stop the preview */ }

@@ -13,8 +13,8 @@ Line references are to commit `dd8e4a7`. Unless stated, nothing here was measure
 | Out | `low\` | H.264 and AAC in MP4 |
 | Out | `high\` | DNxHD 145 and AAC in MOV |
 | Out | Speakers | 48 kHz stereo, monitoring only |
-| In (option) | IP stream, through ffmpeg | RTSP, SRT, RTMP, HLS, or a Twitch channel through streamlink. Made into 1080p UYVY at the deck's rate, stereo 48 kHz as CH 1-2. |
-| Out (option) | IP stream of air, to MediaMTX | H.264 (on the video card where there is one), AAC and Opus from CH 1-2 |
+| In (option) | IP stream, through ffmpeg | RTSP, SRT, RTMP, HLS, or a Twitch channel through streamlink. Made into 1080p UYVY at the deck's rate. Every audio track (up to 8) as a 48 kHz stereo pair: the first CH 1-2, the second CH 3-4. |
+| Out (option) | IP stream of air, to MediaMTX | H.264 (on the video card where there is one), an AAC track for every pair on air, and CH 1-2 again as Opus for WebRTC. RTMP: CH 1-2 only. |
 
 ## IP streams, in and out
 
@@ -38,6 +38,7 @@ flowchart LR
 
 - **Input: SDI card / IP stream** on the capture deck. Chosen before recording, locked while recording. Old settings files have no `captureInput` and record from the card.
 - `SdiCapture.Run` asks an `ICaptureInput` for each frame. `SdiInput` holds exactly the card calls it always made. `IpInput` stands in for it. Everything after a frame is in hand (encoder, delay line, preview, meters, midnight) is the same code for both.
+- **Several audio tracks** (an encoder sending a language on each): the tracks are counted before each connection (`IpReaderCommand.CountAudioTracks`, ffmpeg's own list of the stream). Each is recorded as a pair of its own, in order, mono tracks on both sides, as a card feed with several pairs would be. The count at the first connection fixes the recording's pairs. A stream that comes back with fewer tracks gets silent pairs in their place; extra ones are left out. The deck's preview meters show every track before recording.
 - `IpInput` runs an ffmpeg child (`IpReaderCommand`): the picture is fitted inside 1920x1080 with black either side, deinterlaced only where interlaced, and made exactly the deck's rate (`fps=...:start_time=0`). Sound is resampled to 48 kHz stereo and padded from 0, so frame n and sound chunk n are the same moment. It probes the stream for 1 s, not ffmpeg's 5.
 - `FrameRegulator` turns what the network delivers into one frame per tick:
   - It fills a store of a third of a second before taking anything.
@@ -71,7 +72,10 @@ Measured with ffmpeg sending SRT in place of OBS:
 - `WebStreamCommand`:
   - H.264 on NVIDIA or Intel where there is one, otherwise libx264 `veryfast zerolatency`.
   - A keyframe every second, no B-frames.
-  - AAC (for HLS) and Opus (for WebRTC) from CH 1-2.
+  - An AAC track for **every pair on air**, CH 1-2 first, so a player lists the languages and the viewer picks one. In VLC: **Audio → Audio Track**. Browsers' HLS and WebRTC pages play CH 1-2.
+  - CH 1-2 again as Opus, for WebRTC, which takes only Opus.
+  - The number of pairs follows air: a change of it (another recording on air) restarts the stream, and players reconnect.
+  - RTMP carries one track only: CH 1-2 as AAC.
   - RTSP to MediaMTX by default; SRT or RTMP by the address's scheme.
   - If MediaMTX or the encoder stops, it starts again every 3 s (`webstream.down`).
 - `airWithoutCard`: no SDI board. `SoftClockOutput` paces air by the computer's clock, and air is the IP stream alone. Not tried on a machine without a card.

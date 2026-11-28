@@ -237,7 +237,7 @@ public sealed class IpStreamTests
         Assert.Equal(1920, format.Width);
         Assert.Equal(0u, format.Standard);   // 1080p25: what the delay and the transmitter take
 
-        string line = string.Join(" ", IpReaderCommand.Arguments("rtsp://h:8554/live", format, "p1", withAudio: true));
+        string line = string.Join(" ", IpReaderCommand.Arguments("rtsp://h:8554/live", format, "p1", tracks: 1, pairs: 1));
 
         Assert.Contains("-rtsp_transport tcp", line);
         Assert.Contains("fps=fps=25:start_time=0", line);
@@ -246,15 +246,55 @@ public sealed class IpStreamTests
         Assert.Contains(@"\\.\pipe\p1", line);
         Assert.Contains("first_pts=0", line);
 
-        string silent = string.Join(" ", IpReaderCommand.Arguments("https://h/x.m3u8", format, "p1", withAudio: false));
+        string silent = string.Join(" ", IpReaderCommand.Arguments("https://h/x.m3u8", format, "p1", tracks: 0, pairs: 0));
         Assert.Contains("-re", silent);
         Assert.DoesNotContain("pipe\\p1", silent);
+        Assert.DoesNotContain("0:a:", silent);
+    }
+
+    [Fact]
+    public void Every_audio_track_of_a_stream_is_read_as_a_pair_of_its_own_in_order()
+    {
+        string line = string.Join(" ", IpReaderCommand.Arguments("srt://h:8890", CaptureFormat.ForIp(25), "p1", tracks: 3, pairs: 3));
+
+        Assert.Contains("[0:a:0]", line);
+        Assert.Contains("[0:a:1]", line);
+        Assert.Contains("[0:a:2]", line);
+        Assert.DoesNotContain("[0:a:3]", line);
+        Assert.Contains("channel_layouts=stereo", line);          // a mono track on both sides
+        Assert.Contains("[a0][a1][a2]amerge=inputs=3[a]", line);
+        Assert.Contains("-map [a]", line);
+
+        // Back after a drop with fewer tracks than the recording has: the rest are silent, in place.
+        string fewer = string.Join(" ", IpReaderCommand.Arguments("srt://h:8890", CaptureFormat.ForIp(25), "p1", tracks: 1, pairs: 3));
+        Assert.Contains("[0:a:0]", fewer);
+        Assert.DoesNotContain("[0:a:1]", fewer);
+        Assert.Contains("anullsrc", fewer);
+        Assert.Contains("amerge=inputs=3", fewer);
+    }
+
+    [Fact]
+    public void The_tracks_are_counted_from_what_ffmpeg_says_the_stream_holds()
+    {
+        const string said = """
+            Input #0, mpegts, from 'srt://h:8890':
+              Duration: N/A, start: 1.4, bitrate: N/A
+              Stream #0:0[0x100]: Video: h264 (High), yuv420p, 1280x720, 30 fps
+              Stream #0:1[0x101](eng): Audio: aac (LC), 48000 Hz, stereo, fltp
+              Stream #0:2[0x102](spa): Audio: aac (LC), 48000 Hz, stereo, fltp
+              Stream #0:3[0x103]: Data: bin_data
+            At least one output file must be specified
+            """;
+
+        Assert.Equal(2, IpReaderCommand.AudioTracksIn(said));
+        Assert.Equal(0, IpReaderCommand.AudioTracksIn("  Stream #0:0: Video: h264, 1280x720"));
+        Assert.Null(IpReaderCommand.AudioTracksIn("rtsp://h/x: Connection refused"));
     }
 
     [Fact]
     public void The_preview_reads_a_small_picture_with_its_sound_for_the_meters()
     {
-        string line = string.Join(" ", IpReaderCommand.PreviewArguments("rtsp://h:8554/stream1", 480, 270, 12, "pv", withAudio: true));
+        string line = string.Join(" ", IpReaderCommand.PreviewArguments("rtsp://h:8554/stream1", 480, 270, 12, "pv", tracks: 2));
 
         Assert.Contains("-rtsp_transport tcp", line);
         Assert.Contains("scale=480:270:force_original_aspect_ratio=decrease", line);
@@ -262,8 +302,9 @@ public sealed class IpStreamTests
         Assert.Contains("-f rawvideo pipe:1", line);
         Assert.Contains(@"\\.\pipe\pv", line);
         Assert.Contains("-y", line);
+        Assert.Contains("amerge=inputs=2", line);
 
-        Assert.DoesNotContain(@"pipe\pv", string.Join(" ", IpReaderCommand.PreviewArguments("rtsp://h/x", 480, 270, 12, "pv", withAudio: false)));
+        Assert.DoesNotContain(@"pipe\pv", string.Join(" ", IpReaderCommand.PreviewArguments("rtsp://h/x", 480, 270, 12, "pv", tracks: 0)));
     }
 
     [Fact]
@@ -303,16 +344,53 @@ public sealed class IpStreamTests
         Assert.Contains("-c:v libx264", rtsp);
         Assert.Contains("-bf 0", rtsp);
         Assert.Contains("-g 25", rtsp);
-        Assert.Contains("-c:a:0 aac", rtsp);
+        Assert.Contains("-c:a aac", rtsp);
         Assert.Contains("-c:a:1 libopus", rtsp);
         Assert.Contains("-f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/onair", rtsp);
 
-        Assert.Contains("-f flv", string.Join(" ", WebStreamCommand.Arguments(f, "w1", "rtmp://h/live/k", 4500, null)));
+        // RTMP carries one audio track, and not Opus.
+        string rtmp = string.Join(" ", WebStreamCommand.Arguments(f, "w1", "rtmp://h/live/k", 4500, null, pairs: 3));
+        Assert.Contains("-f flv", rtmp);
+        Assert.DoesNotContain("libopus", rtmp);
+        Assert.DoesNotContain("[p1]", rtmp);
         Assert.Contains("-f mpegts", string.Join(" ", WebStreamCommand.Arguments(f, "w1", "srt://h:8890", 4500, null)));
 
         string gpu = string.Join(" ", WebStreamCommand.Arguments(f, "w1", "rtsp://h/x", 4500, ProxyEncoder.H264Nvenc));
         Assert.Contains("h264_nvenc", gpu);
         Assert.DoesNotContain("hevc", gpu);
+    }
+
+    [Fact]
+    public void Every_pair_on_air_goes_out_as_a_track_of_its_own_with_ch_1_2_again_for_webrtc()
+    {
+        string line = string.Join(" ", WebStreamCommand.Arguments(VideoFormats.Default, "w1", "rtsp://h:8554/onair", 4500, null, pairs: 3));
+
+        Assert.Contains("-f s16le -ar 48000 -ac 6", line);
+        Assert.Contains("asplit=4[s0][s1][s2][s3]", line);
+        Assert.Contains("[s0]pan=stereo|c0=c0|c1=c1[p0]", line);
+        Assert.Contains("[s1]pan=stereo|c0=c2|c1=c3[p1]", line);
+        Assert.Contains("[s2]pan=stereo|c0=c4|c1=c5[p2]", line);
+        Assert.Contains("[s3]pan=stereo|c0=c0|c1=c1[opus]", line);
+        Assert.Contains("-map [p0] -map [p1] -map [p2] -map [opus]", line);
+        Assert.Contains("-c:a:3 libopus", line);
+        Assert.Contains("title=CH 5-6", line);
+    }
+
+    [Fact]
+    public void Air_s_channels_are_laid_side_by_side_a_pair_at_a_time()
+    {
+        short[] Ch(short v) => Enumerable.Repeat(v, 4).ToArray();
+
+        byte[] four = WebStream.Interleave([Ch(1), Ch(2), Ch(3), Ch(4)], 4, 2);
+        Assert.Equal(4 * 4 * 2, four.Length);
+        Assert.Equal(3, BitConverter.ToInt16(four, (1 * 4 + 2) * 2));   // sample 1, CH 3
+
+        // Fewer channels than pairs: silence where there are none; one channel is both sides.
+        byte[] mono = WebStream.Interleave([Ch(7)], 4, 2);
+        Assert.Equal(7, BitConverter.ToInt16(mono, 2));
+        Assert.Equal(0, BitConverter.ToInt16(mono, 4));
+
+        Assert.All(WebStream.Interleave(null, 4, 1), b => Assert.Equal(0, b));
     }
 
     [Fact]

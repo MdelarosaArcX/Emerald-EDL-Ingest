@@ -103,46 +103,61 @@ public sealed record IpSource(string Url, string? StreamlinkPath = null)
     }
 }
 
-/// <summary>The ffmpeg that reads an IP stream for the recorder.</summary>
+/// <summary>The ffmpeg that reads an IP stream for the recorder and for the deck's preview.</summary>
 public static class IpReaderCommand
 {
+    /// <summary>The most audio tracks read from a stream: the eight pairs a recording can hold.</summary>
+    public const int MaxTracks = SdiAudioReader.MaxPairs;
+
     /// <summary>
     /// For the deck's preview before recording: a small BGRA picture at a few frames a second on
-    /// stdout - only enough to see that the stream is there and what is on it - and, unless
-    /// <paramref name="withAudio"/> is false, stereo 48 kHz 16-bit on the pipe for the meters.
+    /// stdout - only enough to see that the stream is there and what is on it - and every one of
+    /// <paramref name="tracks"/> audio tracks as a stereo pair on the pipe, for the meters.
     /// </summary>
-    public static IReadOnlyList<string> PreviewArguments(string url, int width, int height, int fps, string pipeName, bool withAudio)
+    public static IReadOnlyList<string> PreviewArguments(string url, int width, int height, int fps, string pipeName, int tracks)
     {
-        var a = new List<string> { "-hide_banner", "-nostats", "-loglevel", "error", "-y" };
+        var a = Input(url, "+discardcorrupt+nobuffer");
 
-        string lower = url.Trim().ToLowerInvariant();
-        if (lower.StartsWith("http")) a.Add("-re");
-        if (lower.StartsWith("rtsp")) a.AddRange(["-rtsp_transport", "tcp"]);
+        string video = $"scale={width}:{height}:force_original_aspect_ratio=decrease," +
+                       $"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,fps={fps},format=bgra";
 
-        a.AddRange(["-fflags", "+discardcorrupt+nobuffer", "-analyzeduration", "1000000", "-probesize", "1000000", "-i", url.Trim()]);
-
-        a.AddRange(["-map", "0:v:0",
-            "-vf", $"scale={width}:{height}:force_original_aspect_ratio=decrease," +
-                   $"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,fps={fps},format=bgra",
-            "-f", "rawvideo", "pipe:1"]);
-
-        if (withAudio)
-            a.AddRange(["-map", "0:a:0", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-flush_packets", "1",
-                        "-f", "s16le", $@"\\.\pipe\{pipeName}"]);
-
+        Outputs(a, video, pipeName, tracks, tracks, resync: false);
         return a;
     }
 
     /// <summary>
-    /// Reads <paramref name="url"/> and gives raw UYVY at <paramref name="format"/> on stdout, and,
-    /// unless <paramref name="withAudio"/> is false, stereo 48 kHz 16-bit on the named pipe.
+    /// Reads <paramref name="url"/> and gives raw UYVY at <paramref name="format"/> on stdout, and its
+    /// sound on the named pipe: the first <paramref name="tracks"/> audio tracks of the stream, each
+    /// as a stereo pair in order, padded with silent pairs to <paramref name="pairs"/>. No sound at
+    /// all when <paramref name="pairs"/> is 0.
     ///
     /// The picture is fitted inside the raster with black either side (a phone held upright stays
     /// upright), deinterlaced only where it is interlaced, and made exactly the deck's rate. Both
     /// halves are counted from the same zero: the frame rate filter starts at 0 and the sound is
     /// padded from 0, so frame n and sound chunk n are the same moment.
+    ///
+    /// A stream carrying several languages - an encoder with a track for each - is recorded with
+    /// all of them, a pair each, as a feed with several pairs on the card would be. The number of
+    /// pairs is fixed for a recording; a stream that comes back with fewer tracks after a drop is
+    /// padded with silence, and one with more has the extra left out.
     /// </summary>
-    public static IReadOnlyList<string> Arguments(string url, CaptureFormat format, string pipeName, bool withAudio)
+    public static IReadOnlyList<string> Arguments(string url, CaptureFormat format, string pipeName, int tracks, int pairs)
+    {
+        // A second of looking at the stream before reading it, not ffmpeg's five: that is how long
+        // every connection, and every reconnection after a drop, shows black.
+        var a = Input(url, "+discardcorrupt");
+
+        int w = format.Width, h = format.Height;
+        string video = $"bwdif=mode=send_frame:deint=interlaced," +
+                       $"scale={w}:{h}:force_original_aspect_ratio=decrease," +
+                       $"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
+                       $"fps=fps={format.FrameRate}:start_time=0,format=uyvy422";
+
+        Outputs(a, video, pipeName, tracks, pairs, resync: true);
+        return a;
+    }
+
+    private static List<string> Input(string url, string flags)
     {
         var a = new List<string> { "-hide_banner", "-nostats", "-loglevel", "error", "-y" };
 
@@ -152,24 +167,93 @@ public static class IpReaderCommand
         if (lower.StartsWith("http")) a.Add("-re");
         if (lower.StartsWith("rtsp")) a.AddRange(["-rtsp_transport", "tcp"]);
 
-        // A second of looking at the stream before reading it, not ffmpeg's five: that is how long
-        // every connection, and every reconnection after a drop, shows black.
-        a.AddRange(["-fflags", "+discardcorrupt", "-analyzeduration", "1000000", "-probesize", "1000000", "-i", url.Trim()]);
-
-        int w = format.Width, h = format.Height;
-        a.AddRange(["-map", "0:v:0",
-            "-vf", $"bwdif=mode=send_frame:deint=interlaced," +
-                   $"scale={w}:{h}:force_original_aspect_ratio=decrease," +
-                   $"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1," +
-                   $"fps=fps={format.FrameRate}:start_time=0,format=uyvy422",
-            "-f", "rawvideo", "pipe:1"]);
-
-        if (withAudio)
-            a.AddRange(["-map", "0:a:0", "-af", "aresample=48000:async=1:first_pts=0",
-                        "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-flush_packets", "1", "-f", "s16le",
-                        $@"\\.\pipe\{pipeName}"]);
-
+        a.AddRange(["-fflags", flags, "-analyzeduration", "1000000", "-probesize", "1000000", "-i", url.Trim()]);
         return a;
+    }
+
+    /// <summary>
+    /// The picture to stdout and the sound to the pipe, through one filter graph: each track made
+    /// 48 kHz 16-bit stereo (a mono track on both sides), silent pairs after them, and all of them
+    /// merged into one run of interleaved channels - CH 1-2 the first track, CH 3-4 the second.
+    /// </summary>
+    private static void Outputs(List<string> a, string video, string pipeName, int tracks, int pairs, bool resync)
+    {
+        pairs = Math.Clamp(pairs, 0, MaxTracks);
+        tracks = Math.Clamp(tracks, 0, pairs);
+
+        var graph = new List<string> { $"[0:v:0]{video}[v]" };
+        string format = "aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo";
+        string sync = resync ? "aresample=48000:async=1:first_pts=0," : "aresample=48000,";
+
+        for (int t = 0; t < tracks; t++) graph.Add($"[0:a:{t}]{sync}{format}[a{t}]");
+        for (int t = tracks; t < pairs; t++) graph.Add($"anullsrc=channel_layout=stereo:sample_rate=48000,{format}[a{t}]");
+
+        if (pairs > 1)
+            graph.Add(string.Concat(Enumerable.Range(0, pairs).Select(t => $"[a{t}]")) + $"amerge=inputs={pairs}[a]");
+        else if (pairs == 1)
+            graph.Add("[a0]anull[a]");
+
+        a.AddRange(["-filter_complex", string.Join(";", graph), "-map", "[v]", "-f", "rawvideo", "pipe:1"]);
+
+        if (pairs > 0)
+            a.AddRange(["-map", "[a]", "-c:a", "pcm_s16le", "-flush_packets", "1", "-f", "s16le", $@"\\.\pipe\{pipeName}"]);
+    }
+
+    /// <summary>
+    /// How many audio tracks the stream at <paramref name="url"/> carries, from ffmpeg's own account
+    /// of it, or null when it could not be opened in time. Read before each connection, because the
+    /// sound pipe has to know how many pairs it carries before anything flows.
+    /// </summary>
+    public static int? CountAudioTracks(string ffmpeg, string url, TimeSpan wait, CancellationToken ct = default)
+    {
+        var info = new System.Diagnostics.ProcessStartInfo(ffmpeg)
+        {
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        // Opened and described, nothing written: ffmpeg says what is in it and stops.
+        foreach (string arg in Input(url, "+discardcorrupt")) info.ArgumentList.Add(arg);
+
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(info)!;
+            Task<string> said = p.StandardError.ReadToEndAsync();
+
+            using CancellationTokenRegistration stop = ct.Register(() => { try { p.Kill(); } catch { } });
+
+            if (!p.WaitForExit((int)wait.TotalMilliseconds))
+            {
+                try { p.Kill(); } catch { }
+                return null;
+            }
+
+            return AudioTracksIn(said.Result);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The audio streams ffmpeg listed for input 0, or null when it listed none of any kind.</summary>
+    public static int? AudioTracksIn(string ffmpegSaid)
+    {
+        int audio = 0, any = 0;
+
+        foreach (string line in ffmpegSaid.Split('\n'))
+        {
+            string l = line.Trim();
+            if (!l.StartsWith("Stream #0:", StringComparison.Ordinal)) continue;
+
+            any++;
+            if (l.Contains(": Audio:", StringComparison.Ordinal)) audio++;
+        }
+
+        return any == 0 ? null : audio;
     }
 }
 
@@ -200,6 +284,9 @@ internal sealed class IpInput : ICaptureInput
     private FrameClock? _clock;
     private int _audioBytes;
 
+    /// <summary>The pairs this recording has: the stream's audio tracks when it first connected. Fixed from then on.</summary>
+    private int _pairs;
+
     private Thread? _reader;
     private readonly CancellationTokenSource _stop = new();
     private Process? _ffmpegProcess;
@@ -228,7 +315,6 @@ internal sealed class IpInput : ICaptureInput
         problem = null;
 
         _format = CaptureFormat.ForIp(_rate);
-        _audioBytes = SampleRate / _format.FrameRate * 2 * 2;
 
         // A third of a second in hand, at most two thirds, and a second of the last picture
         // before black.
@@ -256,7 +342,10 @@ internal sealed class IpInput : ICaptureInput
         }
 
         ActivityLog.Shared.Ok(LogSource.Capture,
-            $"IP INPUT receiving {_source.Shown}" + (_noAudio ? " - it carries no sound; silence is recorded." : "."),
+            $"IP INPUT receiving {_source.Shown}" +
+            (_noAudio ? " - it carries no sound; silence is recorded."
+             : _pairs == 1 ? " - one audio track, recorded as CH 1-2."
+             : $" - {_pairs} audio tracks, recorded as CH 1-2 to CH {_pairs * 2 - 1}-{_pairs * 2}, a pair each."),
             @event: "ipinput.connected", correlation: _session);
 
         return _format;
@@ -271,8 +360,8 @@ internal sealed class IpInput : ICaptureInput
         return null;
     }
 
-    /// <summary>A stream gives one pair: CH 1-2.</summary>
-    public int DetectPairs(SdiAudioReader audio, CancellationToken ct) => 1;
+    /// <summary>A pair for each of the stream's audio tracks, as it had when it first connected; one when it has none.</summary>
+    public int DetectPairs(SdiAudioReader audio, CancellationToken ct) => Math.Max(1, _pairs);
 
     public bool Lock()
     {
@@ -327,7 +416,7 @@ internal sealed class IpInput : ICaptureInput
     }
 
     public int ReadAudio(SdiAudioReader audio) =>
-        _current.Audio is { } chunk ? audio.Load(chunk, chunk.Length, 2) : 0;
+        _current.Audio is { } chunk ? audio.Load(chunk, chunk.Length, Math.Max(1, _pairs) * 2) : 0;
 
     public void Unlock() { }
 
@@ -349,10 +438,23 @@ internal sealed class IpInput : ICaptureInput
                 continue;
             }
 
+            // How many tracks it has now. The first connection settles the recording's pairs; later
+            // ones are fitted to them.
+            int? found = IpReaderCommand.CountAudioTracks(_ffmpeg, url, TimeSpan.FromSeconds(10), ct);
+            if (ct.IsCancellationRequested) return;
+
+            if (_pairs == 0)
+            {
+                _pairs = Math.Clamp(found ?? 1, 1, IpReaderCommand.MaxTracks);
+                if (found == 0) _noAudio = true;
+            }
+
+            int tracks = _noAudio || found == 0 ? 0 : Math.Min(found ?? 1, _pairs);
+
             int generation = _regulator!.Reset();
             bool hadAudio = !_noAudio;
 
-            try { ReadOnce(url, generation, ct); }
+            try { ReadOnce(url, generation, tracks, ct); }
             catch (Exception ex) when (!ct.IsCancellationRequested) { _lastError = ex.Message; }
 
             if (ct.IsCancellationRequested) return;
@@ -371,12 +473,13 @@ internal sealed class IpInput : ICaptureInput
 
     private string? Resolve(out string? why) => _source.Resolve(out why);
 
-    private void ReadOnce(string url, int generation, CancellationToken ct)
+    private void ReadOnce(string url, int generation, int tracks, CancellationToken ct)
     {
         CaptureFormat format = _format!;
         FrameRegulator regulator = _regulator!;
         string pipeName = $"emerald_ip_{_session}_{generation}";
-        bool withAudio = !_noAudio;
+        bool withAudio = !_noAudio && tracks > 0;
+        _audioBytes = SampleRate / format.FrameRate * _pairs * 2 * 2;
 
         using var pipe = withAudio
             ? new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
@@ -391,7 +494,7 @@ internal sealed class IpInput : ICaptureInput
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        foreach (string a in IpReaderCommand.Arguments(url, format, pipeName, withAudio)) info.ArgumentList.Add(a);
+        foreach (string a in IpReaderCommand.Arguments(url, format, pipeName, tracks, withAudio ? _pairs : 0)) info.ArgumentList.Add(a);
 
         using Process ff = Process.Start(info) ?? throw new InvalidOperationException("Could not start ffmpeg for the IP stream.");
         _ffmpegProcess = ff;
