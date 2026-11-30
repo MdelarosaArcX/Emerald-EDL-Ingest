@@ -217,6 +217,14 @@ Place any edits you want ready, then:
 
 **To end,** press the same button and confirm. The TX goes to black immediately, and nothing else on the timeline airs. Closing the window while live asks first, then does the same.
 
+**Go Live and the playback deck's tidal lock are one transmission.** Only one can be armed or on air at a time, and each window shows the other's and can end it:
+- **In Live Edit:** the playback deck's tidal lock shows on this button with **(Playback)**, for example **■ END LIVE (PLAYBACK)**. Press it and confirm to end it; Go Live can then be used here.
+- **On the playback deck:** Live Edit's Go Live shows in the tidal lock panel as **LIVE EDIT: ARMED**, **LIVE EDIT: ON AIR** and so on, with its delay and TX ports. The arm button becomes **END LIVE EDIT'S AIR**. Press it and confirm to end it; tidal lock can then be armed there.
+
+Either way the TX goes to black, and the log says which window ended it.
+
+Live Edit works the same whichever deck started the air. Its countdown, delay readout, on-air mark and EDL are the same. The delay is read from the transmitter that is running: Live Edit's own for Go Live, or `LiveAir.DelayFrames` for the playback deck's. So inserts and deleted scenes show in the delay either way. Both countdowns read the delay line's `FramesWritten` every tick, and the transmitter also reports filling progress once a second.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Off

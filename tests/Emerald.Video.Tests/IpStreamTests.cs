@@ -243,7 +243,7 @@ public sealed class IpStreamTests
         Assert.Contains("fps=fps=25:start_time=0", line);
         Assert.Contains("format=uyvy422", line);
         Assert.Contains("-f rawvideo pipe:1", line);
-        Assert.Contains(@"\\.\pipe\p1", line);
+        Assert.Contains(@"\\.\pipe\p1_0", line);
         Assert.Contains("first_pts=0", line);
 
         string silent = string.Join(" ", IpReaderCommand.Arguments("https://h/x.m3u8", format, "p1", tracks: 0, pairs: 0));
@@ -253,24 +253,62 @@ public sealed class IpStreamTests
     }
 
     [Fact]
-    public void Every_audio_track_of_a_stream_is_read_as_a_pair_of_its_own_in_order()
+    public void Every_audio_track_of_a_stream_is_read_to_a_pipe_of_its_own()
     {
         string line = string.Join(" ", IpReaderCommand.Arguments("srt://h:8890", CaptureFormat.ForIp(25), "p1", tracks: 3, pairs: 3));
 
-        Assert.Contains("[0:a:0]", line);
-        Assert.Contains("[0:a:1]", line);
-        Assert.Contains("[0:a:2]", line);
-        Assert.DoesNotContain("[0:a:3]", line);
+        Assert.Contains(@"-map 0:a:0 ", line);
+        Assert.Contains(@"-map 0:a:2 ", line);
+        Assert.DoesNotContain("0:a:3", line);
+        Assert.Contains(@"\\.\pipe\p1_0", line);
+        Assert.Contains(@"\\.\pipe\p1_2", line);
         Assert.Contains("channel_layouts=stereo", line);          // a mono track on both sides
-        Assert.Contains("[a0][a1][a2]amerge=inputs=3[a]", line);
-        Assert.Contains("-map [a]", line);
 
-        // Back after a drop with fewer tracks than the recording has: the rest are silent, in place.
-        string fewer = string.Join(" ", IpReaderCommand.Arguments("srt://h:8890", CaptureFormat.ForIp(25), "p1", tracks: 1, pairs: 3));
-        Assert.Contains("[0:a:0]", fewer);
-        Assert.DoesNotContain("[0:a:1]", fewer);
-        Assert.Contains("anullsrc", fewer);
-        Assert.Contains("amerge=inputs=3", fewer);
+        // Not merged inside ffmpeg: a merge held the picture back to the slowest track.
+        Assert.DoesNotContain("amerge", line);
+        Assert.DoesNotContain("-filter_complex", line);
+
+        // More tracks than the recording's pairs: the extra are left out.
+        Assert.DoesNotContain("0:a:1", string.Join(" ", IpReaderCommand.Arguments("srt://h", CaptureFormat.ForIp(25), "p1", tracks: 3, pairs: 1)));
+    }
+
+    [Fact]
+    public void The_tracks_are_put_side_by_side_frame_by_frame_whatever_order_they_arrive_in()
+    {
+        var out_ = new List<(long Seq, byte[] Chunk)>();
+        var merger = new TrackMerger(tracks: 2, pairs: 3, samples: 2, (s, c) => out_.Add((s, c)));
+
+        static byte[] Stereo(short l, short r) => [.. BitConverter.GetBytes(l), .. BitConverter.GetBytes(r), .. BitConverter.GetBytes(l), .. BitConverter.GetBytes(r)];
+
+        merger.Add(1, 0, Stereo(30, 40));       // the second track first
+        Assert.Empty(out_);
+        merger.Add(0, 0, Stereo(10, 20));
+
+        (long seq, byte[] chunk) = Assert.Single(out_);
+        Assert.Equal(0, seq);
+        Assert.Equal(2 * 6 * 2, chunk.Length);  // two samples, three pairs
+        short Ch(int sample, int channel) => BitConverter.ToInt16(chunk, (sample * 6 + channel) * 2);
+        Assert.Equal(10, Ch(1, 0));
+        Assert.Equal(20, Ch(1, 1));
+        Assert.Equal(30, Ch(1, 2));
+        Assert.Equal(40, Ch(1, 3));
+        Assert.Equal(0, Ch(1, 4));              // the pair the stream does not have: silent
+    }
+
+    [Fact]
+    public void A_track_that_stops_does_not_hold_the_others()
+    {
+        var sent = new List<long>();
+        var merger = new TrackMerger(tracks: 2, pairs: 2, samples: 1, (s, _) => sent.Add(s));
+
+        for (long s = 0; s <= TrackMerger.MaxAhead; s++) merger.Add(0, s, new byte[4]);
+
+        // The first goes on without the silent track, rather than everything waiting for it.
+        Assert.Equal([0L], sent);
+
+        // And a late part of a frame already gone is not sent twice.
+        merger.Add(1, 0, new byte[4]);
+        Assert.Equal([0L], sent);
     }
 
     [Fact]
@@ -292,17 +330,39 @@ public sealed class IpStreamTests
     }
 
     [Fact]
+    public void Counting_the_tracks_asks_ffmpeg_to_list_them()
+    {
+        if (Ffmpeg.Locate(null) is not { } ffmpeg) return;
+
+        string file = Path.Combine(Path.GetTempPath(), $"emerald-tracks-{Guid.NewGuid():N}.ts");
+        var make = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ffmpeg,
+            "-hide_banner -loglevel error -y -f lavfi -i testsrc=size=64x48:rate=25:duration=1 " +
+            "-f lavfi -i sine=duration=1 -f lavfi -i sine=frequency=880:duration=1 -map 0:v -map 1:a -map 2:a " +
+            $"-c:v libx264 -c:a aac \"{file}\"") { UseShellExecute = false, CreateNoWindow = true })!;
+        make.WaitForExit(30000);
+
+        try
+        {
+            Assert.Equal(2, IpReaderCommand.CountAudioTracks(ffmpeg, file, TimeSpan.FromSeconds(20)));
+        }
+        finally
+        {
+            try { File.Delete(file); } catch { }
+        }
+    }
+
+    [Fact]
     public void The_preview_reads_a_small_picture_with_its_sound_for_the_meters()
     {
         string line = string.Join(" ", IpReaderCommand.PreviewArguments("rtsp://h:8554/stream1", 480, 270, 12, "pv", tracks: 2));
+        Assert.Contains(@"\\.\pipe\pv_1", line);
 
         Assert.Contains("-rtsp_transport tcp", line);
         Assert.Contains("scale=480:270:force_original_aspect_ratio=decrease", line);
         Assert.Contains("fps=12,format=bgra", line);
         Assert.Contains("-f rawvideo pipe:1", line);
-        Assert.Contains(@"\\.\pipe\pv", line);
+        Assert.Contains(@"\\.\pipe\pv_0", line);
         Assert.Contains("-y", line);
-        Assert.Contains("amerge=inputs=2", line);
 
         Assert.DoesNotContain(@"pipe\pv", string.Join(" ", IpReaderCommand.PreviewArguments("rtsp://h/x", 480, 270, 12, "pv", tracks: 0)));
     }

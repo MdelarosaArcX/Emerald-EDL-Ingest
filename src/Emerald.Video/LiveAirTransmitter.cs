@@ -155,6 +155,7 @@ public sealed class LiveAirTransmitter : IDisposable
         long lastRecording = -1;
         var hold = new OverflowWait();
         var phase = DelayPhase.Opening;
+        long fillFrames = 0;
 
         int samples = AudioSource.SampleRate / _format.FrameRate;
         var left = new short[samples];
@@ -319,6 +320,10 @@ public sealed class LiveAirTransmitter : IDisposable
                     case PaceAction.Fill:
                         Announce(ref phase, DelayPhase.Filling,
                             $"Filling the delay: {written} of {target} frames.", written);
+
+                        // Once a second while it fills, so a countdown fed by these reports moves:
+                        // the report at the bottom of the loop is never reached from here.
+                        if (++fillFrames % _format.FrameRate == 0) Report(DelayPhase.Filling, "", written);
 
                         if (!output.PushFrame(black)) return;
                         continue;

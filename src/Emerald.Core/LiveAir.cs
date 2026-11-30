@@ -463,7 +463,9 @@ public sealed class LiveAir : IEdlPlayback
             if (_state != LiveAirState.CountingDown) return;
 
             _state = LiveAirState.OnAir;
-            Detail = $"Live from Live Edit, {TidalLock.Describe(Delay)} behind the receiver.";
+            Detail = Owner == LiveAirOwner.Playback
+                ? $"Live from the playback deck's tidal lock, {TidalLock.Describe(Delay)} behind the receiver."
+                : $"Live from Live Edit, {TidalLock.Describe(Delay)} behind the receiver.";
         }
 
         Announce(LiveAirState.OnAir, LogLevel.Ok);

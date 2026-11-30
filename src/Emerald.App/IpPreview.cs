@@ -118,9 +118,23 @@ public sealed class IpPreview : IDisposable
         string pipeName = $"emerald_ippv_{Environment.ProcessId}_{Guid.NewGuid():N}"[..44];
         bool withAudio = !noAudio && tracks > 0;
 
-        using var pipe = withAudio
-            ? new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1 << 18, 0)
-            : null;
+        // A pipe for each track, put side by side for the meters.
+        NamedPipeServerStream[] pipes = withAudio
+            ? Enumerable.Range(0, tracks).Select(t => new NamedPipeServerStream(IpReaderCommand.TrackPipe(pipeName, t),
+                  PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1 << 18, 0)).ToArray()
+            : [];
+
+        var reader = new SdiAudioReader(SdiAudioReader.MaxChannels, 25);
+        var merger = new TrackMerger(Math.Max(1, tracks), Math.Max(1, tracks), ChunkSamples, (_, chunk) =>
+        {
+            lock (reader)
+            {
+                reader.Load(chunk, chunk.Length, Math.Max(1, tracks) * 2);
+
+                try { Audio?.Invoke(reader); }
+                catch { /* a meter that throws must not stop the preview */ }
+            }
+        });
 
         var info = new ProcessStartInfo(ffmpeg)
         {
@@ -159,11 +173,13 @@ public sealed class IpPreview : IDisposable
             if (Environment.TickCount64 - Interlocked.Read(ref lastData) > allowed) { try { ff.Kill(); } catch { } }
         }, null, 1000, 1000);
 
-        Thread? sound = null;
-        if (pipe is not null)
+        var sound = new List<Thread>();
+        for (int t = 0; t < pipes.Length; t++)
         {
-            sound = new Thread(() => ReadSound(pipe, tracks, ct)) { IsBackground = true, Name = "IP preview sound" };
-            sound.Start();
+            int track = t;
+            var thread = new Thread(() => ReadSound(pipes[track], track, merger, ct)) { IsBackground = true, Name = $"IP preview sound {track + 1}" };
+            thread.Start();
+            sound.Add(thread);
         }
 
         Stream picture = ff.StandardOutput.BaseStream;
@@ -196,8 +212,9 @@ public sealed class IpPreview : IDisposable
         {
             try { if (!ff.HasExited) ff.Kill(); } catch { }
             try { ff.WaitForExit(2000); } catch { }
-            try { pipe?.Dispose(); } catch { }
-            sound?.Join(1000);
+            foreach (NamedPipeServerStream p in pipes) { try { p.Dispose(); } catch { } }
+            foreach (Thread t in sound) t.Join(1000);
+            lock (reader) reader.Dispose();
             _ffmpeg = null;
         }
 
@@ -205,22 +222,19 @@ public sealed class IpPreview : IDisposable
         return lastError;
     }
 
-    private void ReadSound(NamedPipeServerStream pipe, int tracks, CancellationToken ct)
+    private static void ReadSound(NamedPipeServerStream pipe, int track, TrackMerger merger, CancellationToken ct)
     {
-        using var reader = new SdiAudioReader(SdiAudioReader.MaxChannels, 25);
-        var chunk = new byte[ChunkSamples * 4 * tracks];
-
         try
         {
             pipe.WaitForConnectionAsync(ct).Wait(ct);
 
+            long seq = 0;
+
             while (!ct.IsCancellationRequested)
             {
+                var chunk = new byte[ChunkSamples * 4];
                 pipe.ReadExactly(chunk);
-                reader.Load(chunk, chunk.Length, tracks * 2);
-
-                try { Audio?.Invoke(reader); }
-                catch { /* a meter that throws must not stop the preview */ }
+                merger.Add(track, seq++, chunk);
             }
         }
         catch

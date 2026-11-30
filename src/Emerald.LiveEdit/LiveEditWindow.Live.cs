@@ -97,13 +97,24 @@ public partial class LiveEditWindow
     {
         if (LiveAir.Shared.State is not (LiveAirState.Off or LiveAirState.Failed))
         {
+            // One live transmission at a time, whichever window started it: the playback deck's
+            // tidal lock is ended from here as Go Live is.
+            bool playback = LiveAir.Shared.Owner == LiveAirOwner.Playback;
+
             if (MessageBox.Show(this,
-                    "End the live transmission from Live Edit?\n\nThe TX goes to black and nothing else on " +
-                    "this timeline goes to air.",
-                    "End live", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+                    playback
+                        ? "The playback deck's tidal lock is " +
+                          (LiveAir.Shared.State is LiveAirState.OnAir or LiveAirState.Draining ? "ON AIR" : "armed") +
+                          ".\n\nEnd it from here? The TX goes to black. Go Live can then be used here."
+                        : "End the live transmission from Live Edit?\n\nThe TX goes to black and nothing else on " +
+                          "this timeline goes to air.",
+                    playback ? "End the playback deck's tidal lock" : "End live",
+                    MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
                 return;
 
-            EndLive("Live Edit went off air - ended by the operator.");
+            EndLive(playback
+                ? "The playback deck's tidal lock was ended from Live Edit."
+                : "Live Edit went off air - ended by the operator.");
             return;
         }
 
@@ -239,12 +250,16 @@ public partial class LiveEditWindow
     /// <summary>The Go Live button, as the state says.</summary>
     private void ShowLive()
     {
+        // The playback deck's tidal lock is the same transmission, started in the other window:
+        // shown as that, and ended from here the same way.
+        string from = LiveAir.Shared.Owner == LiveAirOwner.Playback ? " (Playback)" : "";
+
         (string text, string brush, bool filled) = LiveAir.Shared.State switch
         {
-            LiveAirState.Armed => ("■ Waiting to go live", "Warn", false),
-            LiveAirState.CountingDown => ("■ End Live (filling)", "Bad", false),
-            LiveAirState.OnAir => ("■ END LIVE", "Bad", true),
-            LiveAirState.Draining => ("■ End Live (draining)", "Warn", false),
+            LiveAirState.Armed => ($"■ Waiting to go live{from}", "Warn", false),
+            LiveAirState.CountingDown => ($"■ End Live{from} (filling)", "Bad", false),
+            LiveAirState.OnAir => ($"■ END LIVE{from.ToUpperInvariant()}", "Bad", true),
+            LiveAirState.Draining => ($"■ End Live{from} (draining)", "Warn", false),
             _ => ("● Go Live", "Bad", false),
         };
 
@@ -541,7 +556,8 @@ public partial class LiveEditWindow
         {
             Action = EdlAction.LockChanged,
             UpdatedVersion = air.AppliedVersion > 0 ? air.AppliedVersion : null,
-            Message = $"Live Edit's transmission is {air.State.ToString().ToLowerInvariant()}" +
+            Message = (air.Owner == LiveAirOwner.Playback ? "The playback deck's tidal lock is " : "Live Edit's transmission is ") +
+                      air.State.ToString().ToLowerInvariant() +
                       (air.Detail.Length > 0 ? $": {air.Detail}" : "."),
         });
 
@@ -635,8 +651,8 @@ public partial class LiveEditWindow
         LiveAirState state = LiveAir.Shared.State;
 
         if (state is LiveAirState.Armed or LiveAirState.CountingDown or LiveAirState.OnAir or LiveAirState.Draining)
-            return _liveTx is { } tx && state != LiveAirState.Armed
-                ? FromRecording(tx.TargetFrames)
+            return state != LiveAirState.Armed && AirTargetFrames() is { } target
+                ? FromRecording(target)
                 : (long)Math.Round(LiveAir.Shared.Delay.TotalSeconds * _rate);
 
         if (TidalLock.Shared.State is TidalLockState.OnAir or TidalLockState.Draining)
@@ -1010,11 +1026,22 @@ public partial class LiveEditWindow
             LiveAir.Shared.Line is not { FrameRate: > 0 } line)
             return null;
 
-        long target = _liveTx?.TargetFrames ??
+        long target = AirTargetFrames() ??
                       (long)Math.Ceiling(LiveAir.Shared.Delay.TotalSeconds * line.FrameRate);
 
         return (Math.Max(0, target - line.FramesWritten), line.FrameRate);
     }
+
+    /// <summary>
+    /// The delay the transmitter is holding, in frames of the recording, whichever deck runs it:
+    /// this window's own for Go Live, or the one the playback deck's tidal lock runs, which reports
+    /// it through <see cref="LiveAir.DelayFrames"/>. Inserts and deleted scenes move it, so it is
+    /// read rather than worked out from the delay chosen. Null when neither has said yet.
+    /// </summary>
+    private long? AirTargetFrames() =>
+        _liveTx is { TargetFrames: > 0 } tx ? tx.TargetFrames
+        : LiveAir.Shared.DelayFrames > 0 ? LiveAir.Shared.DelayFrames
+        : null;
 
     private LiveAirState _countdownSeen;
     private DateTime? _wentOnAirAt;
@@ -1044,7 +1071,8 @@ public partial class LiveEditWindow
             CountdownBadge.BorderBrush = Brush(close ? "Bad" : "Warn");
             CountdownBadge.Visibility = Visibility.Visible;
 
-            GoLiveButton.Content = $"■ End Live (on air in {FormatWait(wait)})";
+            string from = LiveAir.Shared.Owner == LiveAirOwner.Playback ? " (Playback)" : "";
+            GoLiveButton.Content = $"■ End Live{from} (on air in {FormatWait(wait)})";
             return;
         }
 

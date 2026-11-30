@@ -74,6 +74,12 @@ public partial class PlaybackWindow : Window
     /// <summary>The live transmission's state as this deck sees it: off unless this deck armed it.</summary>
     private static LiveAirState LockState => Ours ? LiveAir.Shared.State : LiveAirState.Off;
 
+    /// <summary>
+    /// Live Edit's Go Live is armed or on air. One live transmission at a time, whichever window
+    /// started it: this deck shows it, and can end it, as Live Edit can end this deck's.
+    /// </summary>
+    private static bool LiveEditOnAir => !Ours && LiveAir.Shared.State is not (LiveAirState.Off or LiveAirState.Failed);
+
     private WriteableBitmap? _previewBitmap;
     private string _lastAirRender = "";
 
@@ -717,6 +723,24 @@ public partial class PlaybackWindow : Window
 
     private async void Arm_Click(object sender, RoutedEventArgs e)
     {
+        // Live Edit's Go Live is the transmission: ended from here as it would be there.
+        if (LiveEditOnAir)
+        {
+            bool onAir = LiveAir.Shared.State is LiveAirState.OnAir or LiveAirState.Draining;
+
+            if (MessageBox.Show(this,
+                    (onAir ? "Live Edit is ON AIR with Go Live." : "Live Edit's Go Live is armed.") +
+                    "\n\nEnd it from here? The TX goes to black and nothing more of Live Edit's timeline goes to air. " +
+                    "Tidal lock can then be armed here.",
+                    "End Live Edit's air", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+                return;
+
+            LiveAir.Shared.Stop("Live Edit's Go Live ended from the playback deck.");
+            Show("Live Edit's Go Live ended.", Level.Warn);
+            Log("Live Edit's Go Live was ended from the playback deck. Tidal lock can be armed now.", Level.Warn);
+            return;
+        }
+
         if (LockState is not (LiveAirState.Off or LiveAirState.Failed))
         {
             // Said and drawn before the card is let go of, not after: the release can take as
@@ -923,13 +947,26 @@ public partial class PlaybackWindow : Window
             _ => ("OFF", "IpMuted"),
         };
 
+        // Live Edit's Go Live, shown as what it is: the transmission on air, started in the other window.
+        if (LiveEditOnAir)
+            (label, brush) = lockState.State switch
+            {
+                LiveAirState.Armed => ("LIVE EDIT: ARMED", "Warn"),
+                LiveAirState.CountingDown => ("LIVE EDIT: COUNTING DOWN", "IpTeal"),
+                LiveAirState.OnAir => ("LIVE EDIT: ON AIR", "Ok"),
+                LiveAirState.Draining => ("LIVE EDIT: DRAINING", "IpTeal"),
+                _ => (label, brush),
+            };
+
         LockDot.Fill = Brush(brush);
         LockStateText.Text = label;
         LockStateText.Foreground = Brush(brush);
         LockDetailText.Text = Ours
             ? lockState.Detail
-            : lockState.Active || lockState.State == LiveAirState.Armed
-                ? "Live Edit is live with Go Live - tidal lock here is unavailable until it ends."
+            : LiveEditOnAir
+                ? $"Started with Go Live in Live Edit, {TidalLock.Describe(lockState.Delay)} delay" +
+                  (lockState.Ports.Count > 0 ? $", out of {string.Join(", ", lockState.Ports.Select(p => $"TX{p}"))}" : "") +
+                  ". End it here with the button below, or in Live Edit."
                 : "";
 
         // Failed counts as off for the button: there is nothing to disarm, only to arm again.
@@ -955,6 +992,13 @@ public partial class PlaybackWindow : Window
             : start == DelayStart.FromFirstSegment
                 ? "3.  On air from the first segment"
                 : "3.  On air from the first segment, once it is recorded";
+
+        // One button for whichever is live: this deck's lock, or Live Edit's Go Live to end.
+        if (LiveEditOnAir)
+        {
+            ArmButton.Content = "END LIVE EDIT'S AIR";
+            DelayBox.IsEnabled = false;
+        }
 
         Step1Text.Foreground = Brush(off ? "IpMint" : "IpDim");
         Step2Text.Foreground = Brush(state == LiveAirState.Armed ? "IpMint" : "IpDim");
@@ -1108,7 +1152,11 @@ public partial class PlaybackWindow : Window
                 int lineRate = Math.Max(1, lockState.Line?.FrameRate ?? 25);
                 long target = _lastDelayStatus?.Target ?? _delayTx?.TargetFrames
                               ?? (long)Math.Ceiling(lockState.Delay.TotalSeconds * lineRate);
-                long buffered = Math.Min(target, _lastDelayStatus?.Buffered ?? 0);
+                // Read from the line itself, as Live Edit's countdown does, so it moves every tick
+                // and not only when the transmitter reports; the report is the fallback.
+                long buffered = Math.Min(target, lockState.Line is DelayLine filling
+                    ? filling.FramesWritten
+                    : _lastDelayStatus?.Buffered ?? 0);
                 TimeSpan left = TimeSpan.FromSeconds(Math.Ceiling(Math.Max(0, target - buffered) / (double)lineRate));
 
                 LockPanel.Visibility = Visibility.Visible;

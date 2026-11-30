@@ -181,23 +181,22 @@ public static class IpReaderCommand
         pairs = Math.Clamp(pairs, 0, MaxTracks);
         tracks = Math.Clamp(tracks, 0, pairs);
 
-        var graph = new List<string> { $"[0:v:0]{video}[v]" };
-        string format = "aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo";
+        a.AddRange(["-map", "0:v:0", "-vf", video, "-f", "rawvideo", "pipe:1"]);
+
+        // Each track to a pipe of its own, made stereo (a mono track on both sides). Not merged here:
+        // a merge waits on the slowest track and the picture waited with it - see TrackMerger.
         string sync = resync ? "aresample=48000:async=1:first_pts=0," : "aresample=48000,";
 
-        for (int t = 0; t < tracks; t++) graph.Add($"[0:a:{t}]{sync}{format}[a{t}]");
-        for (int t = tracks; t < pairs; t++) graph.Add($"anullsrc=channel_layout=stereo:sample_rate=48000,{format}[a{t}]");
-
-        if (pairs > 1)
-            graph.Add(string.Concat(Enumerable.Range(0, pairs).Select(t => $"[a{t}]")) + $"amerge=inputs={pairs}[a]");
-        else if (pairs == 1)
-            graph.Add("[a0]anull[a]");
-
-        a.AddRange(["-filter_complex", string.Join(";", graph), "-map", "[v]", "-f", "rawvideo", "pipe:1"]);
-
-        if (pairs > 0)
-            a.AddRange(["-map", "[a]", "-c:a", "pcm_s16le", "-flush_packets", "1", "-f", "s16le", $@"\\.\pipe\{pipeName}"]);
+        for (int t = 0; t < tracks; t++)
+            a.AddRange(["-map", $"0:a:{t}", "-af", $"{sync}aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo",
+                        "-c:a", "pcm_s16le", "-flush_packets", "1", "-f", "s16le", PipeFor(pipeName, t)]);
     }
+
+    /// <summary>Where track <paramref name="track"/>'s sound comes out: a pipe of its own.</summary>
+    public static string PipeFor(string pipeName, int track) => $@"\\.\pipe\{TrackPipe(pipeName, track)}";
+
+    /// <summary>The name of track <paramref name="track"/>'s pipe, for the server end.</summary>
+    public static string TrackPipe(string pipeName, int track) => $"{pipeName}_{track}";
 
     /// <summary>
     /// How many audio tracks the stream at <paramref name="url"/> carries, from ffmpeg's own account
@@ -215,8 +214,9 @@ public static class IpReaderCommand
             CreateNoWindow = true,
         };
 
-        // Opened and described, nothing written: ffmpeg says what is in it and stops.
-        foreach (string arg in Input(url, "+discardcorrupt")) info.ArgumentList.Add(arg);
+        // Opened and described, nothing written: ffmpeg says what is in it and stops. At its ordinary
+        // level of talk - the list of streams is not an error, and at "error" it is not said at all.
+        foreach (string arg in Input(url, "+discardcorrupt")) info.ArgumentList.Add(arg == "error" ? "info" : arg);
 
         try
         {
@@ -282,7 +282,6 @@ internal sealed class IpInput : ICaptureInput
     private CaptureFormat? _format;
     private FrameRegulator? _regulator;
     private FrameClock? _clock;
-    private int _audioBytes;
 
     /// <summary>The pairs this recording has: the stream's audio tracks when it first connected. Fixed from then on.</summary>
     private int _pairs;
@@ -479,12 +478,15 @@ internal sealed class IpInput : ICaptureInput
         FrameRegulator regulator = _regulator!;
         string pipeName = $"emerald_ip_{_session}_{generation}";
         bool withAudio = !_noAudio && tracks > 0;
-        _audioBytes = SampleRate / format.FrameRate * _pairs * 2 * 2;
 
-        using var pipe = withAudio
-            ? new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
-                                        PipeOptions.Asynchronous, 1 << 20, 0)
-            : null;
+        // A pipe for each track, put side by side by the merger as they arrive.
+        NamedPipeServerStream[] pipes = withAudio
+            ? Enumerable.Range(0, tracks).Select(t => new NamedPipeServerStream(IpReaderCommand.TrackPipe(pipeName, t),
+                  PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1 << 18, 0)).ToArray()
+            : [];
+
+        var merger = new TrackMerger(Math.Max(1, tracks), _pairs, SampleRate / format.FrameRate,
+                                     (seq, chunk) => regulator.PushAudio(generation, seq, chunk));
 
         var info = new ProcessStartInfo(_ffmpeg)
         {
@@ -528,12 +530,14 @@ internal sealed class IpInput : ICaptureInput
 
         using CancellationTokenRegistration onStop = ct.Register(() => { try { ff.Kill(); } catch { } });
 
-        Thread? sound = null;
+        var sound = new List<Thread>();
 
-        if (pipe is not null)
+        for (int t = 0; t < pipes.Length; t++)
         {
-            sound = new Thread(() => ReadSound(pipe, generation, ct)) { IsBackground = true, Name = "IP input sound" };
-            sound.Start();
+            int track = t;
+            var thread = new Thread(() => ReadSound(pipes[track], track, merger, ct)) { IsBackground = true, Name = $"IP input sound {track + 1}" };
+            thread.Start();
+            sound.Add(thread);
         }
 
         Stream picture = ff.StandardOutput.BaseStream;
@@ -564,26 +568,28 @@ internal sealed class IpInput : ICaptureInput
             try { if (!ff.HasExited) ff.Kill(); } catch { }
             try { ff.WaitForExit(3000); } catch { }
 
-            try { pipe?.Dispose(); } catch { }
-            sound?.Join(2000);
+            foreach (NamedPipeServerStream p in pipes) { try { p.Dispose(); } catch { } }
+            foreach (Thread t in sound) t.Join(2000);
 
             _ffmpegProcess = null;
         }
     }
 
-    private void ReadSound(NamedPipeServerStream pipe, int generation, CancellationToken ct)
+    /// <summary>One track's sound, a frame's worth of stereo at a time, to the merger.</summary>
+    private void ReadSound(NamedPipeServerStream pipe, int track, TrackMerger merger, CancellationToken ct)
     {
         try
         {
             pipe.WaitForConnectionAsync(ct).Wait(ct);
 
             long seq = 0;
+            int bytes = SampleRate / _format!.FrameRate * 4;
 
             while (!ct.IsCancellationRequested)
             {
-                var chunk = new byte[_audioBytes];
+                var chunk = new byte[bytes];
                 pipe.ReadExactly(chunk, 0, chunk.Length);
-                _regulator!.PushAudio(generation, seq++, chunk);
+                merger.Add(track, seq++, chunk);
             }
         }
         catch

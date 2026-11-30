@@ -38,7 +38,7 @@ flowchart LR
 
 - **Input: SDI card / IP stream** on the capture deck. Chosen before recording, locked while recording. Old settings files have no `captureInput` and record from the card.
 - `SdiCapture.Run` asks an `ICaptureInput` for each frame. `SdiInput` holds exactly the card calls it always made. `IpInput` stands in for it. Everything after a frame is in hand (encoder, delay line, preview, meters, midnight) is the same code for both.
-- **Several audio tracks** (an encoder sending a language on each): the tracks are counted before each connection (`IpReaderCommand.CountAudioTracks`, ffmpeg's own list of the stream). Each is recorded as a pair of its own, in order, mono tracks on both sides, as a card feed with several pairs would be. The count at the first connection fixes the recording's pairs. A stream that comes back with fewer tracks gets silent pairs in their place; extra ones are left out. The deck's preview meters show every track before recording.
+- **Several audio tracks** (an encoder sending a language on each): the tracks are counted before each connection (`IpReaderCommand.CountAudioTracks`, ffmpeg's own list of the stream). Each is recorded as a pair of its own, in order, mono tracks on both sides, as a card feed with several pairs would be. ffmpeg writes each track to a pipe of its own (`IpReaderCommand.PipeFor`), and `TrackMerger` puts them side by side, frame by frame. Merged inside ffmpeg, the merge waited on the slowest track and held the picture with it: a three-language stream came in at a third of its frame rate. A track that stops does not hold the others for more than a second. The count at the first connection fixes the recording's pairs. A stream that comes back with fewer tracks gets silent pairs in their place; extra ones are left out. The deck's preview meters show every track before recording.
 - `IpInput` runs an ffmpeg child (`IpReaderCommand`): the picture is fitted inside 1920x1080 with black either side, deinterlaced only where interlaced, and made exactly the deck's rate (`fps=...:start_time=0`). Sound is resampled to 48 kHz stereo and padded from 0, so frame n and sound chunk n are the same moment. It probes the stream for 1 s, not ffmpeg's 5.
 - `FrameRegulator` turns what the network delivers into one frame per tick:
   - It fills a store of a third of a second before taking anything.
@@ -51,6 +51,8 @@ flowchart LR
 - Addresses are written to the log without their stream keys, passwords or passphrases (`IpSource.Mask`).
 - A Twitch channel (`twitch:name` or a twitch.tv link) is turned into a playlist by `streamlink --stream-url`, found on PATH or at `streamlinkPath`. It is 5-15 s behind live and can carry Twitch's ads.
 - Before recording, the deck shows a live preview of the stream (`IpPreview`): a quarter-size picture at 12 frames a second, and its sound on the meters and the speaker monitor. It retries every 2 s while the stream is away. It stops the moment Record is pressed, and the recorder's own picture is shown from then. It comes back when recording stops.
+
+Measured with a three-language stream (440, 880 and 1320 Hz on three tracks) through MediaMTX: the recording had three pairs with the right tone on each, the picture had no gaps, and the IP stream of air carried three AAC tracks with the same tones over RTSP and HLS, plus Opus for WebRTC.
 
 Measured with ffmpeg sending SRT in place of OBS:
 - 750 of 750 frames, one every 40.0 ms (worst 41.8 ms).
