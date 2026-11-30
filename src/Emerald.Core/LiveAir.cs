@@ -290,17 +290,6 @@ public sealed class LiveAir : IEdlPlayback
         get { lock (_gate) return _audioEdits; }
     }
 
-    private IReadOnlyList<AudioSwitch> _audioSwitches = Array.Empty<AudioSwitch>();
-
-    /// <summary>
-    /// Which of the recording's sound tracks plays, in frames of the recording, from the same
-    /// revision as the cues.
-    /// </summary>
-    public IReadOnlyList<AudioSwitch> AudioSwitches
-    {
-        get { lock (_gate) return _audioSwitches; }
-    }
-
     // ------------------------------------------------------------------ the EDL handshake
 
     private long _acceptedVersion;
@@ -342,9 +331,7 @@ public sealed class LiveAir : IEdlPlayback
             {
                 long? changed = EdlDiff.EarliestChange(_cues, revision.Cues);
                 long? level = global::Emerald.Core.AudioEdits.FirstDifference(_audioEdits, revision.AudioEdits);
-                long? track = global::Emerald.Core.AudioSwitches.FirstDifference(
-                    _audioSwitches, revision.AudioSwitches ?? Array.Empty<AudioSwitch>());
-                long first = Math.Min(Math.Min(changed ?? long.MaxValue, level ?? long.MaxValue), track ?? long.MaxValue);
+                long first = Math.Min(changed ?? long.MaxValue, level ?? long.MaxValue);
 
                 if (first <= committed)
                     return new EdlReceipt(EdlVerdict.TooLate, revision.Version, revision.TransactionId,
@@ -354,7 +341,6 @@ public sealed class LiveAir : IEdlPlayback
 
             _cues = revision.Cues;
             _audioEdits = revision.AudioEdits;
-            _audioSwitches = revision.AudioSwitches ?? Array.Empty<AudioSwitch>();
             _acceptedVersion = revision.Version;
             _acceptedTransaction = revision.TransactionId;
 
@@ -477,7 +463,9 @@ public sealed class LiveAir : IEdlPlayback
             if (_state != LiveAirState.CountingDown) return;
 
             _state = LiveAirState.OnAir;
-            Detail = $"Live from Live Edit, {TidalLock.Describe(Delay)} behind the receiver.";
+            Detail = Owner == LiveAirOwner.Playback
+                ? $"Live from the playback deck's tidal lock, {TidalLock.Describe(Delay)} behind the receiver."
+                : $"Live from Live Edit, {TidalLock.Describe(Delay)} behind the receiver.";
         }
 
         Announce(LiveAirState.OnAir, LogLevel.Ok);
@@ -535,7 +523,6 @@ public sealed class LiveAir : IEdlPlayback
             RecordingStartedAt = null;
             _cues = Array.Empty<LiveCue>();
             _audioEdits = Array.Empty<AudioEdit>();
-            _audioSwitches = Array.Empty<AudioSwitch>();
             ClearPosition();
             Detail = reason;
         }

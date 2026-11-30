@@ -85,6 +85,10 @@ Moving to another day keeps placed items, deleted scenes and sound edits, each a
 
 Live Edit follows the capture deck's two folders: proxies from the low-res folder, masters from the high-res one, which may be on different drives. It reads them fresh from `settings.json` (`AppSettings.SavedStoreFolders`), so a change saved on the deck, or a recording started into new folders, is picked up at the next refresh and logged as `liveedit.capturefolder`. **Folder** on the Capture Media tab opens the old store folder when there is one, otherwise the low-res folder.
 
+**The newest recording first.** The first time Live Edit opens, its first read of the store reads only the newest recording folder, the one being recorded, and shows it. Then it reads every other folder behind it. The store bar says "reading older recordings..." meanwhile.
+- Measured on 28 Nov: on a store of 1,227 clips, the full read took 76 s while recording, with nothing on the timeline.
+- What has been read is kept for as long as Emerald runs (`LiveEditWindow._kept`). Opening Live Edit again reads only files that are new or have just closed.
+
 **Waveforms are read once.** Drawing a segment's sound means decoding the whole file, from the drive the recorder is writing to. So the first time a segment is shown its waveform is read, one segment at a time, at low priority, and kept on disk. After that, even on another day or after a restart, it comes from the cache. A day not opened before fills in its waveforms gradually. An overlay's waveform is read from its small `.preview.mp4` when there is one.
 
 ## How to use it
@@ -105,7 +109,7 @@ Closing the capture deck closes Live Edit too.
 4. To reach an exact frame, type it in the go-to box and press **Enter**. [Accepted forms](#typing-a-position) are listed below.
 5. To check a file without losing your place, click it in the list to preview it in the small monitor. Double-click it to take the timeline there.
 
-The segment still being recorded is amber and has no file that can be opened yet. Where the delay buffer holds it, the big screen shows it from there, labelled `RECORDING - from the delay buffer`, with picture only. To watch the incoming recording itself, press **● REC**.
+The segment still being recorded is amber and has no file that can be opened yet. Where the delay buffer holds it, the big screen shows it from there, labelled `RECORDING - from the delay buffer`, with its sound and waveform, also from the delay buffer. It can be marked and edited like any other part. Playing runs from the last closed file into it, and when the recorder closes it while it plays, the file takes over without a break. Further back than the delay holds, the screen says so. To watch the incoming recording itself, press **● REC**.
 
 ### Mark a range
 
@@ -179,26 +183,21 @@ A range that runs into an ingest item, or across other deleted scenes, is refuse
 
 These levels go to air and are heard in the preview. The **MUTE** button and the volume slider affect only this PC's speakers. To remove sound completely, delete the scene, which takes the picture too.
 
-### Choose which audio track plays
+### Listen to an audio pair
 
-A recording with more than one audio pair has a lane for each, named for its channels as in the EDL and on the capture deck: **CH 1-2**, **CH 3-4** and so on. The track that plays is drawn bright and the others dimmed. The lane names show what plays: green with **▶** at the playhead, red with **●** on air now.
+A recording with more than one audio pair has a lane for each, named for its channels as in the EDL and on the capture deck: **CH 1-2**, **CH 3-4** and so on.
 
-1. Click a lane's name, or double-click in the lane where the change should happen.
-2. Choose **Play instantly**, **Play on mark in**, or type a timecode and press **Play from timecode**.
+Choosing a pair is **for the editor's ears only**. Click a lane's name, or double-click in its lane, and the preview plays that pair at once, and keeps playing it until another is clicked. If the preview was stopped, it starts playing. The pair heard is marked **▶** and its waveform is bright; the others are dimmed. Nothing about it goes to air, and it is not saved or undone.
 
-| Choice | On air | Not on air |
-|---|---|---|
-| Play instantly | Changes within about a second, inside the no edit zone too | Changes at the playhead |
-| Play on mark in | Changes at the mark in. Greyed out when there is no mark in, or air has reached it. | Changes at the mark in |
-| Play from timecode | Changes at that frame. It must be at least half a second ahead of air. It may be a time not recorded yet. | Changes at that frame |
+**On air**, every pair the receiver carried goes out on its own SDI channels: CH 1-2 on channels 1-2, which is the default pair a downstream device monitors, CH 3-4 on channels 3-4, and so on. Which pair is heard on air is chosen downstream, on the hardware (router or monitor), not in Emerald. Levels and deleted sound set in Live Edit apply to every pair. Under an inserted item, the item's sound goes out on every pair, so whichever pair the hardware has chosen hears it.
 
-The track plays until the next change on the timeline, marked by a green line and **▶ CH 3-4**. Right-click a change to take it off before air reaches it. Undo works on changes outside the no edit zone.
+A track added to the recording's files, such as music, can be listened to in the preview. It is not in the delay, so it does not go to air.
 
-On air, the chosen pair goes out on CH 1-2, cross-faded over one frame. A track the recording does not carry plays the first one instead. A track added to the recording's files, such as music, is shown but cannot be chosen: it is not in the delay. While a placed item with its own sound is on air, an instant change starts when the item ends.
+The sound lanes draw each continuous run of the recording as one block, and the part still being recorded as another; the files' own boundaries are shown in the infinite view.
 
-From one segment into the next, the preview plays without a break: the next file is opened eight seconds ahead, set going just before this one ends, and put on screen at the join, while the sound runs on from one file into the other. A preview that stands still is told to play again and logged as `liveedit.stoodstill`.
+From one segment into the next, the preview plays without a break: the next file is opened eight seconds ahead, set going just before this one ends, and put on screen at the join, while the sound runs on from one file into the other. Into and out of an ingest item placed on the timeline (insert, replace, fit to fill) works the same way: the item, or the recording after it, is held ready on its frame, set going just before the change at the speed it plays at, and put on screen at it; the timeline is redrawn a quarter of a second later, out of the picture's way. A preview that stands still is told to play again and logged as `liveedit.stoodstill`.
 
-In the preview, the picture plays straight through a change of track and only the sound changes. The sound of a recording with several tracks is played by Emerald itself (`PreviewSound`), because Windows would play the last track whatever was chosen. After a click far from where you were, it may be silent for a moment while it is read. The small previews play CH 1-2, from a copy kept in the data folder's `tracks` folder (the newest 12).
+In the preview, the sound of a recording with several tracks is played by Emerald itself (`PreviewSound`), because Windows would play the last track whatever was chosen. After a click far from where you were, it may be silent for a moment while it is read. The small previews play CH 1-2, from a copy kept in the data folder's `tracks` folder (the newest 12).
 
 ### Use bookmarks
 
@@ -217,6 +216,14 @@ Place any edits you want ready, then:
 **While live,** every edit ahead of the no edit zone is sent to the transmitter as a new EDL version. The header shows `EDL v4 sent`, then `EDL v4 ✓` when the transmitter has taken it. If it says `NOT ACKNOWLEDGED`, press **Ctrl+Shift+E** to send it again. If an edit is refused, the reason appears in red on the selection line. Undo the change or make it further ahead.
 
 **To end,** press the same button and confirm. The TX goes to black immediately, and nothing else on the timeline airs. Closing the window while live asks first, then does the same.
+
+**Go Live and the playback deck's tidal lock are one transmission.** Only one can be armed or on air at a time, and each window shows the other's and can end it:
+- **In Live Edit:** the playback deck's tidal lock shows on this button with **(Playback)**, for example **■ END LIVE (PLAYBACK)**. Press it and confirm to end it; Go Live can then be used here.
+- **On the playback deck:** Live Edit's Go Live shows in the tidal lock panel as **LIVE EDIT: ARMED**, **LIVE EDIT: ON AIR** and so on, with its delay and TX ports. The arm button becomes **END LIVE EDIT'S AIR**. Press it and confirm to end it; tidal lock can then be armed there.
+
+Either way the TX goes to black, and the log says which window ended it.
+
+Live Edit works the same whichever deck started the air. Its countdown, delay readout, on-air mark and EDL are the same. The delay is read from the transmitter that is running: Live Edit's own for Go Live, or `LiveAir.DelayFrames` for the playback deck's. So inserts and deleted scenes show in the delay either way. Both countdowns read the delay line's `FramesWritten` every tick, and the transmitter also reports filling progress once a second.
 
 ```mermaid
 stateDiagram-v2
@@ -528,7 +535,7 @@ These are faults in the current code, not setup mistakes. IDs refer to the [tech
 | A3 | **Fixed in code.** The sound of a placed item was read at the wrong position and stayed in the first moments of the file. The fix is tested through the decoder but has not been heard at the card. | Listen to one placed item on a test output before relying on placed sound. |
 | A2 | Stopping the recording while live freezes the output on a silent frame within about a second, instead of playing out the delay. If the recording stopped before the delay filled, it holds black. | Press **END LIVE** when ready to leave air. |
 | B24 | Losing the source on a delayed feed holds a frozen, silent frame and does not fail. | Watch the output, and press **END LIVE** if needed. |
-| A4 | **Fixed in code.** A source with more than one audio pair corrupted the sound on air. The chosen pair now goes out. Tested without a card; not yet heard at one. | Listen to each pair on a test output before relying on it. |
+| A4 | **Fixed in code.** A source with more than one audio pair corrupted the sound on air. Every pair now goes out on its own channels, CH 1-2 first. Tested without a card; not yet heard at one. | Listen to each pair on a test output before relying on it. |
 | | An export carries the first audio track only. | Use the masters when every track is needed. |
 | B1 | Once an edit is refused as too late, every later edit is refused until it is undone. | Undo the refused change. |
 | B20 | Fixed: inserts placed before Go Live are now checked. One that does not fit is not played, and the recording carries on. | None needed. |
