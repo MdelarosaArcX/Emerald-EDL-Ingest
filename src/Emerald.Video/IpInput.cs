@@ -499,6 +499,7 @@ internal sealed class IpInput : ICaptureInput
         foreach (string a in IpReaderCommand.Arguments(url, format, pipeName, tracks, withAudio ? _pairs : 0)) info.ArgumentList.Add(a);
 
         using Process ff = Process.Start(info) ?? throw new InvalidOperationException("Could not start ffmpeg for the IP stream.");
+        ChildProcessJob.Adopt(ff);
         _ffmpegProcess = ff;
         MemoryGauges.NameChild(ff.Id, "IP input reader");
 

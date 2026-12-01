@@ -196,7 +196,7 @@ public partial class LiveEditWindow
         try
         {
             tx = new LiveAirTransmitter(air.BoardIndex, air.Ports, line, air.Delay, ffmpeg, LiveAir.Shared.CuesForAir,
-                                        () => LiveAir.Shared.AudioEdits);
+                                        () => LiveAir.Shared.AudioEdits, () => LiveAir.Shared.Graphics);
         }
         catch (DelayLineException ex)
         {
@@ -357,7 +357,7 @@ public partial class LiveEditWindow
             .Select(e => new AudioEdit(DayToRecording(e.StartFrame), ToRecording(e.Frames), e.GainDb))
             .ToList();
 
-        EdlReceipt receipt = _edl.Send(LiveAir.Shared, kind, cues, levels, ConformZone(), DateTime.UtcNow, why);
+        EdlReceipt receipt = _edl.Send(LiveAir.Shared, kind, cues, levels, ConformZone(), DateTime.UtcNow, why, GraphicSpans());
 
         bool refused = !receipt.Taken && receipt.Verdict is not (EdlVerdict.NotLive or EdlVerdict.Stale);
 

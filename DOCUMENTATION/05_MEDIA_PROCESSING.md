@@ -20,6 +20,8 @@ Line references are to commit `dd8e4a7`. Unless stated, nothing here was measure
 
 Both are options. **The SDI card stays the default input and the only air output** unless they are switched on. One extra program serves the network side: MediaMTX (free), configured by [tools/mediamtx/mediamtx.yml](../tools/mediamtx/mediamtx.yml).
 
+The ffmpeg processes these run are long-lived: the IP input reader, the capture page's preview, and the IP stream's encoder. Each is put in a kill-on-close job object (`ChildProcessJob`, `src/Emerald.Core/ChildProcessJob.cs`), so it ends with Emerald however Emerald ends. Before this, an encoder was found still running after Emerald had closed.
+
 ```mermaid
 flowchart LR
     OBS[OBS / phone] -->|SRT or RTMP| MTX[MediaMTX]
@@ -513,6 +515,25 @@ The transmitters use no software timer. `PushFrame` blocks until the card frees 
 - **Preparation.** `Prepare` opens decoders 6 seconds ahead on tasks. `PreRolled` waits for half a second of decoded frames.
 - **Blanks.** `LiveCues.BlankAt` is checked on every frame against the newest list, so a changed end takes effect on the next frame.
 - **Levels.** A per-frame linear gain ramp from `AudioEdits`.
+- **Graphics.** Every picture with a place in the timeline goes through `GraphicsCompositor.Apply` just before `PushFrame`. Fill and deleted-scene black do not. See [Graphics on air](#graphics-on-air).
+
+### Graphics on air
+
+Live Edit's Graphics lane (PNG and GIF) is laid over air by `src/Emerald.Video/GraphicsCompositor.cs`.
+
+**How it reaches the transmitter:**
+- Live Edit sends graphics with the EDL as `GraphicSpan`s (`src/Emerald.Core/Graphics.cs`), as it sends levels. `LiveAir.Submit` swaps them whole, and the transmitter reads `LiveAir.Graphics` every frame.
+- Each span is pinned to the pictures it was laid over: to recording frames, or to a cue's id and its offset into the cue's media. Live Edit splits a graphic where the picture under it changes (recording, ingest item, or across a cut). `ImageOffset` and `ImageFrames` keep fades and GIF timing running across the spans as one.
+- `Graphics.FirstDifference` lets `LiveAir.Submit` refuse a change behind air. A longer or shorter end counts as a change only from where the shorter one starts fading, so an end can be extended while the graphic is on air.
+
+**How it is drawn:**
+- **Prepared off air.** Every image in the EDL is read (`GraphicImage`, WPF decoders; GIF frames put together with their disposal), scaled (halved by averaging, then bilinear) and converted once, on a background task. Each pixel is kept as BT.709 limited-range Y, U and V premultiplied by alpha, plus alpha. An image not ready when air reaches it is left off until it is (`graphics.notready`). One that cannot be read is logged once (`graphics.missing`) and never stops air. One image's frames may take at most 768 MB.
+- **Never in place.** The frame handed in may be the output's shared black, a frame pushed again on a hold, or a decode buffer going back to its pool. So it is copied into the compositor's own buffer and blended there. The outputs copy the frame before `PushFrame` returns, so one buffer is reused. With nothing showing, the frame is returned untouched: no copy and no cost.
+- **The blend.** Luma per pixel: `under·(255−α)/255 + Y·α/255`. Chroma per UYVY pair, from both image pixels over the pair weighted by their alpha, out of 510. Fade opacity scales alpha.
+- **Cost, measured:** a full-screen 1920x1080 semi-transparent picture takes about 6 ms a frame on this machine; a logo far less.
+- **Held frames** (a receiver pause, a decode stall) keep the graphic that was showing.
+
+**Measured end to end** (grey stream → MediaMTX → Emerald recording → 3 s delay → transmitter with a red PNG over recording frames 150-400 with 1 s fades → IP stream → recorded back): the graphic was on air for 250 frames with even 25-frame ramps, and nowhere else on the screen changed.
 
 ### PlayoutService
 

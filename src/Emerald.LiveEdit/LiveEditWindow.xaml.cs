@@ -999,6 +999,12 @@ public partial class LiveEditWindow : Window
 
     private void Refresh_Click(object sender, RoutedEventArgs e)
     {
+        if (_showingGraphics)
+        {
+            LoadGraphics();
+            return;
+        }
+
         // The list being looked at: on the Ingest tab that is the ingest media, not the capture store.
         if (_showingIngest)
         {
@@ -1049,6 +1055,8 @@ public partial class LiveEditWindow : Window
                 if (overlay.Plan is { } plan)
                     overlay.Plan = plan with { StartFrame = plan.StartFrame + shift };
             }
+
+        ShiftGraphics(shift);
 
         // The sound's levels and cuts keep their moment the same way.
         if (shift != 0)
@@ -2121,6 +2129,7 @@ public partial class LiveEditWindow : Window
     /// </summary>
     private void OnTick()
     {
+        ShowGraphicsPreview();
         ShowRecordingView();
         SettleHeld();
         ShowCountdown();
@@ -3386,6 +3395,12 @@ public partial class LiveEditWindow : Window
 
     private void DeleteSelected()
     {
+        if (SelectedGraphic is { } graphic)
+        {
+            DeleteGraphic(graphic);
+            return;
+        }
+
         if (_selected is not { Plan: { } placed } overlay) return;
 
         // What goes to air can only be changed ahead of the no touch zone. An item that has
@@ -3428,6 +3443,17 @@ public partial class LiveEditWindow : Window
 
     private void ShowLayer()
     {
+        // A block or a piece of sound picked: the graphic lets go. Neither: a graphic picked says so.
+        if (_selected is not null || _audioPiece is not null)
+        {
+            if (_selectedGraphicId is not null) SelectGraphic(null);
+        }
+        else if (SelectedGraphic is not null)
+        {
+            SelectGraphic(_selectedGraphicId);
+            return;
+        }
+
         if (_selected is null && _audioPiece is { } piece)
         {
             ShowAudioPiece(piece);
@@ -4643,6 +4669,7 @@ public partial class LiveEditWindow : Window
         Playhead.Margin = new Thickness(TimelineZoom.XOf(_at, start, span, width) ?? -10, 0, 0, 0);
 
         DrawIngest(width, start, span);
+        DrawGraphics(width, start, span);
         DrawIngestAudio(width, start, span);
         DrawAudio(width, start, span);
     }
@@ -4885,6 +4912,7 @@ public partial class LiveEditWindow : Window
         _closed = true;
 
         UnwireLive();
+        _graphicsWatcher?.Dispose();
         LeaveRecordingView();
         _heldPicture.Dispose();
 
@@ -4929,19 +4957,26 @@ public partial class LiveEditWindow : Window
     private void Tab_Changed(object sender, RoutedEventArgs e)
     {
         bool ingest = ReferenceEquals(sender, IngestTab);
+        bool graphics = ReferenceEquals(sender, GraphicsTab);
 
-        CaptureTab.IsChecked = !ingest;
+        CaptureTab.IsChecked = !ingest && !graphics;
         IngestTab.IsChecked = ingest;
+        GraphicsTab.IsChecked = graphics;
 
-        if (ingest == _showingIngest) return;
+        if (ingest == _showingIngest && graphics == _showingGraphics) return;
 
         _showingIngest = ingest;
+        _showingGraphics = graphics;
 
-        ClipList.Visibility = ingest ? Visibility.Collapsed : Visibility.Visible;
+        ClipList.Visibility = ingest || graphics ? Visibility.Collapsed : Visibility.Visible;
         IngestPanel.Visibility = ingest ? Visibility.Visible : Visibility.Collapsed;
+        GraphicsPanel.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
         IngestSettingsButton.Visibility = ingest ? Visibility.Visible : Visibility.Collapsed;
+        ImportGraphicsButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
 
-        if (ingest) LoadIngest(); else LoadClips();
+        if (graphics) LoadGraphics();
+        else if (ingest) LoadIngest();
+        else LoadClips();
     }
 
     /// <summary>
@@ -4953,7 +4988,9 @@ public partial class LiveEditWindow : Window
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
         StorePaths store = MediaLibrary.PathsFor(_settings);
-        string folder = _showingIngest
+        string folder = _showingGraphics
+            ? MediaLibrary.GraphicsFolder()
+            : _showingIngest
             ? _ingestFolder is { IsLoose: false } open ? open.Path : IngestLibrary.RootFor(_settings)
             : store.Root ?? store.Low;
 

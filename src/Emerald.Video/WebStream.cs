@@ -316,6 +316,7 @@ public sealed class WebStream
         SetState("starting");
 
         using Process ff = Process.Start(info) ?? throw new InvalidOperationException("Could not start ffmpeg for the IP stream.");
+        ChildProcessJob.Adopt(ff);
         MemoryGauges.NameChild(ff.Id, "IP stream encoder");
 
         string? lastError = null;

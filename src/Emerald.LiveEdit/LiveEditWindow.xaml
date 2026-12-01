@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:core="clr-namespace:Emerald.Core;assembly=Emerald.Core"
+        xmlns:local="clr-namespace:Emerald.LiveEdit"
         Title="Emerald - Live Edit" Height="820" Width="1360"
         WindowStartupLocation="CenterScreen" WindowState="Maximized"
         Background="{StaticResource Bg}"
@@ -124,9 +125,11 @@
              whatever shape the cell happens to be. -->
         <Border x:Name="ViewerCell" Grid.Row="1" Grid.Column="0" Background="Black"
                 BorderBrush="{StaticResource Line}" BorderThickness="1"
-                SizeChanged="ViewerCell_SizeChanged"/>
+                SizeChanged="ViewerCell_SizeChanged"
+                AllowDrop="True" DragOver="Viewer_DragOver" Drop="Viewer_Drop"/>
 
         <Border x:Name="ViewerFrame" Grid.Row="1" Grid.Column="0" Background="Black"
+                AllowDrop="True" DragOver="Viewer_DragOver" Drop="Viewer_Drop"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
                 BorderThickness="0" CornerRadius="0">
             <Grid>
@@ -201,6 +204,14 @@
                 <!-- Going live with a delay: how long until the delay is full and the recording
                      goes to air. Over everything on this screen, because it is the one thing the
                      operator is waiting for. -->
+                <!-- The graphics under the playhead, as air will show them: a 1920x1080 canvas
+                     scaled to the screen, so positions are the programme's pixels. The selected
+                     one can be dragged to move it, or by a corner to size it. -->
+                <Viewbox x:Name="GraphicsView" Stretch="Fill" Margin="1">
+                    <Canvas x:Name="GraphicsLayer" Width="1920" Height="1080" ClipToBounds="True"
+                            Background="{x:Null}"/>
+                </Viewbox>
+
                 <Border x:Name="CountdownBadge" HorizontalAlignment="Center" VerticalAlignment="Top"
                         Margin="0,14,0,0" Padding="18,8" CornerRadius="6" Background="#E0101419"
                         BorderBrush="{StaticResource Warn}" BorderThickness="1"
@@ -215,6 +226,84 @@
                     </StackPanel>
                 </Border>
             </Grid>
+        </Border>
+
+        <!-- The selected graphic's properties, at the left of the big screen; the screen moves
+             over to make room while it is open. Drag a number left or right to change it, or type. -->
+        <Border x:Name="GraphicProps" Grid.Row="1" Grid.Column="0" Width="228" HorizontalAlignment="Left"
+                Visibility="Collapsed" Style="{StaticResource Card}" Padding="12,10">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="&#10005;" Style="{StaticResource GhostButton}"
+                                Width="24" Height="22" Click="GraphicPropsClose_Click" ToolTip="Close"/>
+                        <TextBlock Text="GRAPHIC" Foreground="{StaticResource Accent}" FontWeight="Bold"
+                                   FontSize="11" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <TextBlock x:Name="GraphicName" Foreground="{StaticResource Text}" FontSize="12"
+                               TextTrimming="CharacterEllipsis" Margin="0,0,0,2"/>
+                    <TextBlock x:Name="GraphicInfo" Foreground="{StaticResource Muted}" FontSize="10.5"
+                               TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                    <TextBlock Text="POSITION" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="18"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="22"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="X" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                        <local:ScrubBox x:Name="GraphicX" Grid.Column="1" Minimum="-3840" Maximum="3840" ValueChanged="GraphicProp_Changed"/>
+                        <TextBlock Grid.Column="2" Text="Y" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                        <local:ScrubBox x:Name="GraphicY" Grid.Column="3" Minimum="-2160" Maximum="2160" ValueChanged="GraphicProp_Changed"/>
+                    </Grid>
+
+                    <TextBlock Text="SIZE" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="18"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="22"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="W" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                        <local:ScrubBox x:Name="GraphicW" Grid.Column="1" Minimum="1" Maximum="7680" ValueChanged="GraphicSize_Changed"/>
+                        <TextBlock Grid.Column="2" Text="H" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                        <local:ScrubBox x:Name="GraphicH" Grid.Column="3" Minimum="1" Maximum="4320" ValueChanged="GraphicSize_Changed"/>
+                    </Grid>
+                    <DockPanel Margin="0,0,0,10">
+                        <Button DockPanel.Dock="Right" Content="Real size" Style="{StaticResource GhostButton}"
+                                Height="22" FontSize="10.5" Padding="8,0" Click="GraphicRealSize_Click"
+                                ToolTip="Back to the picture's own width and height"/>
+                        <CheckBox x:Name="GraphicLockAspect" Content="Keep shape" IsChecked="True"
+                                  Foreground="{StaticResource Text}" VerticalAlignment="Center"
+                                  ToolTip="Change width and height together"/>
+                    </DockPanel>
+
+                    <TextBlock Text="FADE (SECONDS)" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="22"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="30"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="In" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                        <local:ScrubBox x:Name="GraphicFadeIn" Grid.Column="1" Minimum="0" Maximum="10" Step="0.1" Decimals="1" ValueChanged="GraphicProp_Changed"/>
+                        <TextBlock Grid.Column="2" Text="Out" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                        <local:ScrubBox x:Name="GraphicFadeOut" Grid.Column="3" Minimum="0" Maximum="10" Step="0.1" Decimals="1" ValueChanged="GraphicProp_Changed"/>
+                    </Grid>
+
+                    <TextBlock Text="TIMING" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="GraphicTiming" Foreground="{StaticResource Text}" FontFamily="Consolas"
+                               FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                    <Button Content="Remove" Style="{StaticResource GhostButton}" Height="24"
+                            Foreground="{StaticResource Bad}" Click="GraphicRemove_Click"
+                            ToolTip="Take this graphic off the timeline (Del)"/>
+                </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource Card}" Padding="0">
@@ -332,10 +421,19 @@
                                       Style="{StaticResource IpSmallToggle}" Height="24"
                                       Padding="10,0" FontSize="10" Click="Tab_Changed"
                                       ToolTip="Exports, Ingest Controller clips and dropped media, one folder per recording"/>
+                        <ToggleButton x:Name="GraphicsTab" Content="GRAPHICS" Margin="6,0,0,0"
+                                      Style="{StaticResource IpSmallToggle}" Height="24"
+                                      Padding="10,0" FontSize="10" Click="Tab_Changed"
+                                      ToolTip="PNG and GIF pictures to lay over the programme"/>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <!-- Where ingest media is kept. Only on the Ingest tab. -->
+                        <!-- Bring PNGs and GIFs into the graphics folder. Only on the Graphics tab. -->
+                        <Button x:Name="ImportGraphicsButton" Content="Import" Visibility="Collapsed"
+                                Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
+                                Padding="9,0" Margin="0,0,6,0" Click="ImportGraphics_Click"
+                                ToolTip="Import PNG and GIF pictures"/>
                         <Button x:Name="IngestSettingsButton" Content="Path" Visibility="Collapsed"
                                 Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
                                 Padding="9,0" Margin="0,0,6,0" Click="IngestSettings_Click"
@@ -523,6 +621,43 @@
                                         <Run Text="{Binding FormatText, Mode=OneWay}"/>
                                     </TextBlock>
                                 </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+
+                <!-- The pictures in the graphics folder. Drag one onto the big screen. -->
+                <Grid x:Name="GraphicsPanel" Visibility="Collapsed" AllowDrop="True"
+                      DragOver="GraphicsPanel_DragOver" Drop="GraphicsPanel_Drop">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="GraphicsHint" Style="{StaticResource Hint}" Margin="14,0,14,8" TextWrapping="Wrap"
+                               Text="Import PNG or GIF pictures, then drag one onto the big screen."/>
+                    <ListBox x:Name="GraphicsList" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                             Margin="6,0,6,0" Foreground="{StaticResource Text}"
+                             ItemContainerStyle="{StaticResource MediaRow}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             PreviewMouseLeftButtonDown="GraphicsList_MouseDown"
+                             PreviewMouseMove="GraphicsList_MouseMove"
+                             ToolTip="Drag a picture onto the big screen to put it on the timeline at the playhead">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="56" Height="36" Background="#20FFFFFF" CornerRadius="3" HorizontalAlignment="Left">
+                                        <Image Source="{Binding Thumbnail}" Stretch="Uniform" Margin="2"
+                                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource Muted}" FontSize="10.5" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
@@ -715,6 +850,9 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="24"/>
+                    <!-- The graphics lane: PNGs and GIFs laid over the programme, from the Graphics
+                         tab. Nothing until there is a graphic, then a sub-lane for each layer used. -->
+                    <RowDefinition x:Name="GraphicsRow" Height="0"/>
                     <!-- The four lanes share the height equally: ingest picture, segments, ingest
                          sound, segment sound. The two ingest rows are set to nothing while nothing
                          has been inserted, so a plain recording gets the whole height for its
@@ -736,12 +874,22 @@
                         Cursor="Hand"
                         ToolTip="Click to seek. Middle-drag to pan."/>
 
+                <!-- ====================== the graphics lane ======================
+                     Pictures over the programme. Drag the middle to move one, an edge to make it
+                     longer or shorter; click to select it and set it in the properties. -->
+                <Canvas x:Name="GraphicsCanvas" Grid.Row="1" ClipToBounds="True"
+                        Background="#15131F" SizeChanged="Timeline_SizeChanged"
+                        MouseLeftButtonDown="Graphics_Down" MouseMove="Graphics_Move"
+                        MouseLeftButtonUp="Graphics_Up" LostMouseCapture="Graphics_LostCapture"
+                        MouseDown="Pan_Down" MouseUp="Pan_Up" MouseLeave="Pan_Leave"
+                        ToolTip="Graphics. Click to select, drag to move, drag an edge to change its length. Del removes."/>
+
                 <!-- ====================== the ingest lane ======================
                      The top lane, above the segments, because it is the picture that replaces or
                      goes in among them. Only there once something has been inserted. Takes a drop
                      from the Ingest list anywhere on the timeline, and this is where the result
                      lands - its sound on the ingest audio lane under the segments. -->
-                <Canvas x:Name="IngestCanvas" Grid.Row="1" ClipToBounds="True"
+                <Canvas x:Name="IngestCanvas" Grid.Row="2" ClipToBounds="True"
                         Background="#121823" AllowDrop="True"
                         SizeChanged="Timeline_SizeChanged"
                         DragOver="Overlay_DragOver" Drop="Overlay_Drop"
@@ -753,7 +901,7 @@
                 <!-- Left button puts the playhead somewhere; the middle button - the scroll
                      wheel pressed - drags the view itself, which is what a hand cursor over a
                      timeline means everywhere else. -->
-                <Canvas x:Name="TrackCanvas" Grid.Row="2" ClipToBounds="True"
+                <Canvas x:Name="TrackCanvas" Grid.Row="3" ClipToBounds="True"
                         SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Timeline_Click" Background="Transparent"
                         PreviewMouseLeftButtonDown="Mark_Down" PreviewMouseMove="Mark_Move"
@@ -765,7 +913,7 @@
                 <!-- ==================== the ingest audio lane ====================
                      The sound of each ingest item, item by item. A click picks up one item's
                      sound, which [ and ] make quieter and louder. -->
-                <Canvas x:Name="IngestAudioCanvas" Grid.Row="3" ClipToBounds="True"
+                <Canvas x:Name="IngestAudioCanvas" Grid.Row="4" ClipToBounds="True"
                         Background="#10141C" AllowDrop="True"
                         SizeChanged="Timeline_SizeChanged"
                         DragOver="Overlay_DragOver" Drop="Overlay_Drop"
@@ -783,7 +931,7 @@
                      A recording with several sound tracks has a lane for each inside this one. A
                      click on a lane's name, or a double click in it, chooses that track and asks
                      whether it plays instantly or from a timecode. -->
-                <Canvas x:Name="AudioCanvas" Grid.Row="4" ClipToBounds="True"
+                <Canvas x:Name="AudioCanvas" Grid.Row="5" ClipToBounds="True"
                         Background="#0E1512"
                         SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Audio_Click"
@@ -791,7 +939,7 @@
                         MouseLeave="Pan_Leave"
                         ToolTip="The recording's sound, a lane for each track. Click a lane's name, or double-click in it, to choose which plays. Right-click a change to take it off. Click a segment to pick up its sound; C cuts at the playhead; [ ] level. Delete Scene takes out the sound with the picture."/>
 
-                <StackPanel x:Name="AudioButtons" Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Left"
+                <StackPanel x:Name="AudioButtons" Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Left"
                             VerticalAlignment="Top" Margin="48,3,0,0">
                     <Button Content="&#9986; Cut" Style="{StaticResource GhostButton}" Height="20"
                             Padding="6,0" FontSize="10" Click="CutAudio_Click"
@@ -809,13 +957,13 @@
                 <!-- Two markers, and they are not the same thing. The playhead is where the
                      operator is looking; the on-air marker is where the transmitter actually
                      is. Red is the one that matters on air. -->
-                <Rectangle x:Name="Playhead" Grid.Row="1" Grid.RowSpan="4" Width="1.5" HorizontalAlignment="Left"
+                <Rectangle x:Name="Playhead" Grid.Row="1" Grid.RowSpan="5" Width="1.5" HorizontalAlignment="Left"
                            Fill="{StaticResource Tc}" Margin="0" IsHitTestVisible="False"/>
 
                 <!-- The no touch zone: from the transmitter to ten seconds ahead of it. What is in
                      it is about to go out, and its media is already being opened, so nothing in it
                      can be selected or changed. Moved like the marker, by margin, every frame. -->
-                <Border x:Name="NoTouchZone" Grid.Row="1" Grid.RowSpan="4" HorizontalAlignment="Left"
+                <Border x:Name="NoTouchZone" Grid.Row="1" Grid.RowSpan="5" HorizontalAlignment="Left"
                         Background="#2EEF4444" BorderBrush="#88EF4444" BorderThickness="0,0,1,0"
                         Margin="0" IsHitTestVisible="False" Visibility="Collapsed"
                         ClipToBounds="True">
@@ -824,7 +972,7 @@
                                VerticalAlignment="Top" HorizontalAlignment="Left"/>
                 </Border>
 
-                <Rectangle x:Name="OnAirMarker" Grid.Row="1" Grid.RowSpan="4" Width="2" HorizontalAlignment="Left"
+                <Rectangle x:Name="OnAirMarker" Grid.Row="1" Grid.RowSpan="5" Width="2" HorizontalAlignment="Left"
                            Fill="{StaticResource Bad}" Margin="0" IsHitTestVisible="False"
                            Visibility="Collapsed"/>
 
@@ -833,7 +981,7 @@
                      different things and two floating panels competing for the same corner
                      would be worse than one. Positioned near the click and dismissed by
                      clicking anywhere that is not a bookmark or a segment. -->
-                <Border x:Name="DetailsCard" Grid.Row="2" Visibility="Collapsed"
+                <Border x:Name="DetailsCard" Grid.Row="3" Visibility="Collapsed"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Background="#F2141920" BorderBrush="{StaticResource Accent}"
                         BorderThickness="1" CornerRadius="5" Padding="11,9"
@@ -859,7 +1007,7 @@
                 <!-- Only there when there is something to scroll: at the widest zoom the whole
                      day is across the window and a scrollbar would be a control that does
                      nothing. Its units are frames of the day, like everything else here. -->
-                <ScrollBar x:Name="TimeScroll" Grid.Row="5" Orientation="Horizontal"
+                <ScrollBar x:Name="TimeScroll" Grid.Row="6" Orientation="Horizontal"
                            Height="18" Margin="0,2,0,0" Minimum="0"
                            SmallChange="1" Visibility="Collapsed"
                            Scroll="TimeScroll_Scroll"/>

@@ -42,6 +42,12 @@ public sealed class LiveAirTransmitter : IDisposable
     private readonly Func<IReadOnlyList<AudioEdit>> _audioEdits;
     private readonly RecordingSound _sound = new();
 
+    // Live Edit's graphics, laid over each frame on its way out - see GraphicsCompositor. Where air
+    // is in the timeline, for matching them: set before every push of a picture with a place in it,
+    // and left as it was for a held frame, so a graphic stays over a picture held on air.
+    private readonly GraphicsCompositor _graphics;
+    private GraphicPosition? _at;
+
     private Thread? _worker;
     private CancellationTokenSource? _cts;
 
@@ -67,9 +73,13 @@ public sealed class LiveAirTransmitter : IDisposable
     /// Read every frame for the levels set on the recording's own sound. Not the cues' media:
     /// that plays at its own level.
     /// </param>
+    /// <param name="graphics">
+    /// Read every frame for the pictures laid over the programme from Live Edit's Graphics lane.
+    /// </param>
     public LiveAirTransmitter(uint boardIndex, IReadOnlyList<int> txChannels, DelayLine line, TimeSpan delay,
                               string ffmpegPath, Func<IReadOnlyList<LiveCue>> cues,
-                              Func<IReadOnlyList<AudioEdit>>? audioEdits = null)
+                              Func<IReadOnlyList<AudioEdit>>? audioEdits = null,
+                              Func<IReadOnlyList<GraphicSpan>>? graphics = null)
     {
         if (txChannels.Count == 0)
             throw new DelayLineException("No TX port was chosen to go live on.");
@@ -84,6 +94,8 @@ public sealed class LiveAirTransmitter : IDisposable
         _ffmpegPath = ffmpegPath;
         _cues = cues;
         _audioEdits = audioEdits ?? (() => Array.Empty<AudioEdit>());
+        _graphics = new GraphicsCompositor(graphics ?? (() => Array.Empty<GraphicSpan>()),
+                                           _format.Width, _format.Height, _format.FrameRate);
         // Its own delay, not the line's size - the capture deck's line can hold far more.
         _target = (long)Math.Ceiling(Math.Max(0, delay.TotalSeconds) * _format.FrameRate);
 
@@ -238,7 +250,12 @@ public sealed class LiveAirTransmitter : IDisposable
                     {
                         CueSound(job, under, left, right, fileChannels, samples);
 
-                        if (!output.PushFrame(frame, fileChannels))
+                        // In the item's picture, or - an audio-only item - the recording's under it.
+                        _at = job.Cue.HasVideo ? GraphicPosition.InCue(job.Cue.Id, job.StartOffset + job.Taken)
+                            : under is { } shown ? GraphicPosition.Recording(shown.RecordingFrame)
+                            : null;
+
+                        if (!output.PushFrame(Over(frame), fileChannels))
                         {
                             Report(DelayPhase.Failed, $"{Ports} stopped accepting frames.", written);
                             return;
@@ -263,7 +280,7 @@ public sealed class LiveAirTransmitter : IDisposable
 
                         if (!job.ConsumesRing) Interlocked.Increment(ref _target);
 
-                        if (!output.PushFrame(job.Last ?? black))
+                        if (!output.PushFrame(job.Last is { } held ? Over(held) : black))
                         {
                             Report(DelayPhase.Failed, $"{Ports} stopped accepting frames.", written);
                             return;
@@ -354,7 +371,7 @@ public sealed class LiveAirTransmitter : IDisposable
                             _line.StalledMs >= DelayPacer.HoldingAfterMs ? DelayPhase.Holding : phase,
                             "The receiver has paused; holding the last frame.", written);
 
-                        if (!output.PushFrame(onAir?.Video ?? black)) return;
+                        if (!output.PushFrame(Held(onAir, black))) return;
                         continue;
                 }
 
@@ -374,13 +391,13 @@ public sealed class LiveAirTransmitter : IDisposable
                     case DelayReadResult.NotReady when !hold.GiveUp(out bool push):
                         if (!push) continue;
                         Counters.Repeats++;
-                        if (!output.PushFrame(onAir?.Video ?? black)) return;
+                        if (!output.PushFrame(Held(onAir, black))) return;
                         continue;
 
                     case DelayReadResult.NotReady or DelayReadResult.Missing:
                         hold.Reset();
                         Counters.Repeats++;
-                        if (!output.PushFrame(onAir?.Video ?? black)) return;
+                        if (!output.PushFrame(Held(onAir, black))) return;
                         readSeq++;
                         Counters.FramesOut++;
                         continue;
@@ -699,10 +716,21 @@ public sealed class LiveAirTransmitter : IDisposable
     /// A recording frame with every pair of its sound, each on its own channels, at the level set on
     /// it. Which pair is heard is the hardware's choice downstream. See <see cref="RecordingSound"/>.
     /// </summary>
-    private bool PushWithAudio(ISdiOutput output, DelayFrameBuffer frame) =>
-        _sound.All(frame.Audio, frame.AudioBytes, frame.AudioChannels, Level(frame)) is { } channels
-            ? output.PushFrame(frame.Video, channels)
-            : output.PushFrame(frame.Video);
+    private bool PushWithAudio(ISdiOutput output, DelayFrameBuffer frame)
+    {
+        _at = GraphicPosition.Recording(frame.RecordingFrame);
+        byte[] picture = Over(frame.Video);
+
+        return _sound.All(frame.Audio, frame.AudioBytes, frame.AudioChannels, Level(frame)) is { } channels
+            ? output.PushFrame(picture, channels)
+            : output.PushFrame(picture);
+    }
+
+    /// <summary>A picture with the graphics showing where air is laid over it - see <see cref="GraphicsCompositor"/>.</summary>
+    private byte[] Over(byte[] picture) => _graphics.Apply(picture, _at);
+
+    /// <summary>The picture on air held again, with its graphics; black, without, when there is none.</summary>
+    private byte[] Held(DelayFrameBuffer? onAir, byte[] black) => onAir is { } frame ? Over(frame.Video) : black;
 
     /// <summary>How many channels go out: as many as the recording has, and a pair at least.</summary>
     private int Channels(DelayFrameBuffer? frame) =>

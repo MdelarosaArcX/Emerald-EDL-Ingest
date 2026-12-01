@@ -147,6 +147,7 @@ public sealed class IpPreview : IDisposable
         foreach (string a in IpReaderCommand.PreviewArguments(url, Width, Height, Fps, pipeName, withAudio ? tracks : 0)) info.ArgumentList.Add(a);
 
         using Process ff = Process.Start(info) ?? throw new InvalidOperationException("Could not start ffmpeg for the IP preview.");
+        ChildProcessJob.Adopt(ff);
         _ffmpeg = ff;
         MemoryGauges.NameChild(ff.Id, "IP preview");
 

@@ -164,6 +164,36 @@ Choose the mode by what should happen to the recording:
 
 To remove an item, click it on its lane and press **Del**. To change its sound, click it and press **[** or **]**.
 
+### Graphics: pictures over the programme
+
+Graphics are PNG pictures, with their transparency, and animated GIFs laid over the picture on air. Examples are a logo, a sponsor card or a lower third.
+
+1. Open the **GRAPHICS** tab beside Ingest Media and press **Import**. Only PNG and GIF files can be chosen. They are copied into the `graphics` folder beside `media` in the Emerald folder, which git ignores. You can also drop files from Explorer onto the list.
+2. Drag a picture from the list onto the big screen. It goes on the **GRAPHICS** lane at the top of the timeline:
+   - It starts at the playhead and lasts 10 seconds.
+   - It keeps its own size, centred where you dropped it.
+   - It goes on the lowest lane free for that stretch. A higher lane is drawn on top on air.
+3. On the lane:
+   - Drag the middle of a block to move it.
+   - Drag either edge to make it shorter or longer.
+   - Click it to select it. **Del** removes it.
+4. The selected graphic's properties open at the left of the big screen:
+   - **X, Y:** its position, in pixels of the 1920x1080 picture.
+   - **W, H:** its size. It starts at the picture's own size; **Real size** puts that back, and **Keep shape** changes both together.
+   - **Fade in, Fade out:** in seconds. 0 means it cuts in or out.
+   - **Timing:** its start, length and end.
+
+   Drag a number left or right to change it (Shift: faster, Ctrl: finer), or click it and type.
+5. You can also move the selected graphic by dragging it on the big screen, or size it by dragging a corner. Hold Shift to change its shape.
+
+The big screen shows the graphics under the playhead as air will show them, fades and GIF animation included.
+
+**On air.** A graphic goes to air with the timeline, through Go Live or the playback deck's tidal lock, when the on-air marker reaches it. It goes out on SDI and on the IP stream alike. It stays on the pictures it was laid over: over an ingest item it follows that item's media, and an insert or a deleted scene before it does not shift it off them.
+
+**The no edit zone applies.** Once air has reached a graphic's start, it cannot be moved, resized, faded differently at the start, or removed. Its end can still be dragged later, as long as the end is ahead of the zone. A file that is missing when air reaches it is left off and logged (`graphics.missing`); air carries on.
+
+The timeline, graphics included, is not saved when Live Edit closes, as before.
+
 ### Delete a scene
 
 1. Mark the range and press **Delete Scene**.
