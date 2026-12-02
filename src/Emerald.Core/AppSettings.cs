@@ -224,12 +224,22 @@ public sealed class AppSettings
     /// </summary>
     [JsonPropertyName("playbackPorts")] public string PlaybackPorts { get; set; } = "";
 
+    /// <summary>
+    /// The playback deck's tidal lock goes out as the IP stream only, through no TX port. Kept
+    /// apart from <see cref="PlaybackPorts"/> so the ports chosen before are still there when the
+    /// card is used again.
+    /// </summary>
+    [JsonPropertyName("playbackIpOnly")] public bool PlaybackIpOnly { get; set; }
+
     // What Live Edit last went live with, so the Go Live box opens on it. Kept apart from the
     // playback deck's, because the two are separate transmissions and commonly on separate ports.
     [JsonPropertyName("liveBoardIndex")] public uint LiveBoardIndex { get; set; }
 
     /// <summary>TX port names, separated by a bar, as <see cref="PlaybackPorts"/>.</summary>
     [JsonPropertyName("livePorts")] public string LivePorts { get; set; } = "";
+
+    /// <summary>Go Live last went out as the IP stream only, through no TX port.</summary>
+    [JsonPropertyName("liveIpOnly")] public bool LiveIpOnly { get; set; }
 
     [JsonPropertyName("liveDelaySeconds")] public int LiveDelaySeconds { get; set; } = 120;
 
@@ -245,6 +255,14 @@ public sealed class AppSettings
     /// whole recording. Off puts back the old behaviour: the delay starts filling when armed.
     /// </summary>
     [JsonPropertyName("keepDelayReady")] public bool KeepDelayReady { get; set; } = true;
+
+    /// <summary>
+    /// The most memory the delay may take, in GB: its ring of raw frames and what inserts add to it,
+    /// compressed, together. 0 is automatic: half of the machine's memory, so the recorder's
+    /// encoders, Live Edit and Windows always have the rest. A delay that does not fit under it is
+    /// held on disk instead, and said.
+    /// </summary>
+    [JsonPropertyName("delayRamLimitGb")] public int DelayRamLimitGb { get; set; }
 
     /// <summary>
     /// Set once <see cref="Migrate"/> has turned <see cref="KeepDelayReady"/> back on. Delay ready

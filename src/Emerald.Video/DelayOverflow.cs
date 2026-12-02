@@ -64,6 +64,7 @@ internal sealed unsafe class DelayOverflow : IDisposable
 
     private volatile bool _stop;
     private volatile bool _faulted;
+    private volatile bool _overLimit;
 
     /// <summary>A second of compressed frames, in memory of its own.</summary>
     private sealed class Chunk
@@ -120,7 +121,11 @@ internal sealed unsafe class DelayOverflow : IDisposable
     /// Frames this could hold in all, with the memory there is now: what it has, and what could be taken and
     /// still leave <see cref="Reserve"/>.
     /// </summary>
-    public long RoomFrames => (Bytes + Math.Max(0, DelayLine.AvailablePhysical() - Reserve)) / _stride;
+    public long RoomFrames =>
+        Math.Min(Bytes + Math.Max(0, DelayLine.AvailablePhysical() - Reserve), Math.Max(0, LimitLeft + Bytes)) / _stride;
+
+    /// <summary>What the delay's memory limit leaves for this, beyond what it holds already: the limit less the ring and this.</summary>
+    private long LimitLeft => DelayLine.MemoryLimit - _line.MemoryBytes - Bytes;
 
     public DelayOverflow(DelayLine line, string path, string ffmpeg, CaptureFormat format, long rawStride)
     {
@@ -306,6 +311,14 @@ internal sealed unsafe class DelayOverflow : IDisposable
                 long size = (long)_chunkFrames * _stride;
                 if (DelayLine.AvailablePhysical() - size < Floor) return false;
 
+                // Never past the delay's memory limit, however much is free: what is left is for the
+                // recorder, Live Edit and everything else.
+                if (LimitLeft < size)
+                {
+                    _overLimit = true;
+                    return false;
+                }
+
                 byte* data;
                 try { data = (byte*)NativeMemory.AlignedAlloc((nuint)size, Alignment); }
                 catch (OutOfMemoryException) { return false; }
@@ -392,7 +405,10 @@ internal sealed unsafe class DelayOverflow : IDisposable
             }
 
             if (Store(meta, coded)) Interlocked.Increment(ref _encoded);
-            else if (!_stop) Lose(meta.Seq, "There is no more memory to hold it in: close other programs.");
+            else if (!_stop)
+                Lose(meta.Seq, _overLimit
+                    ? $"The delay has reached its memory limit of {DelayLine.MemoryLimit / (double)(1L << 30):F1} GB (capture deck, Delay RAM)."
+                    : "There is no more memory to hold it in: close other programs.");
 
             return !_stop;
         }

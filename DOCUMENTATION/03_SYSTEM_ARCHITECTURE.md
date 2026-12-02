@@ -177,7 +177,7 @@ Marshalling is by convention, not enforced. Every event handler that touches a c
 | `ResourceSampler.Shared` | Last 10 minutes of CPU, RAM, GPU and disk samples | Its own thread | Monitor, server |
 | `TimecodeLink.Service` | Station clock | HTTP poll | All decks |
 | `TidalLock.Shared` | Tidal state | Shell, Playback | Shell, Playback, Monitor, Live Edit, server |
-| `LiveAir.Shared` | Live Edit state, cues, levels, position | Shell, Live Edit, transmitter | Same |
+| `LiveAir.Shared` | Live Edit state, cues, levels, graphics, position | Shell, Live Edit, transmitter | Same |
 | `PipelineState.Shared` | Stage status, frame ledgers, on-air time | Shell, EDL, Ingest controller, `SdiCapture`, `DelayTransmitter` | Monitor, Playback, Live Edit, server (the Monitors through `PlantStatus`, with `TidalLock` and `LiveAir`) |
 | `SdiPorts.Shared` | Advisory TX ownership | Engines | Playback, `GoLiveDialog` |
 | `RecordingPicture.Shared` | Newest preview frame, ready ring | Shell | Live Edit |

@@ -86,6 +86,12 @@ public sealed class SdiCapture : IDisposable
     public event Action<RecordingNames>? Rolled;
 
     /// <summary>
+    /// A broken encoder was replaced and the recording carries on into a new folder, as at midnight
+    /// (see <see cref="EncoderRecovery"/>). From the capture thread; must not block.
+    /// </summary>
+    public event Action<RecordingNames>? EncoderReplaced;
+
+    /// <summary>
     /// Every frame off the receiver, raised on the capture thread.
     ///
     /// <b>The picture is the handler's only until it returns.</b> Its buffer is used again for a
@@ -213,6 +219,7 @@ public sealed class SdiCapture : IDisposable
         // out here so however the recording ends, both are closed.
         Encoder? encoder = null;
         Task<Encoder?>? upcoming = null;
+        Task<Encoder?>? replacement = null;
         SdiAudioReader? audio = null;
 
         // Reported to Finished once the encoder has closed its files.
@@ -236,7 +243,7 @@ public sealed class SdiCapture : IDisposable
 
             input = request.Ip is { } ip
                 ? new IpInput(ip, request.FfmpegPath, request.FrameRate, SessionId, Say)
-                : new SdiInput(request.BoardIndex, request.RxChannel, request.FrameRate);
+                : new SdiInput(request.BoardIndex, request.RxChannel, request.FrameRate, SessionId, Say);
 
             if (input.Open(ct, out string? openProblem) is not { } format)
             {
@@ -356,6 +363,14 @@ public sealed class SdiCapture : IDisposable
             var started = Stopwatch.StartNew();
             var encoderWatch = new EncoderWatch(format.FrameRate);
 
+            // A broken encoder - one that has exited, or stopped taking frames - is replaced without
+            // stopping the recording, the way midnight replaces it: a new one started off this
+            // thread into a folder of its own, named for the exact frame it takes over at, so Live
+            // Edit places it to the frame. Only for a recording into per-recording folders.
+            var recovery = new EncoderRecovery(
+                canReplace: !request.SingleFile && request.Names is not null && dayStarted is not null,
+                folderStart: dayStarted ?? DateTime.Now, frameRate: format.FrameRate);
+
             Report($"Capture: stream started on {input.Name}, waiting for slots...");
 
             // Frames off the receiver are the clock a frame limit is counted on. A wall-clock
@@ -399,6 +414,11 @@ public sealed class SdiCapture : IDisposable
                             // a moment the receiver does not have.
                             _ = Task.Run(old.Finish);
 
+                            // A new encoder: whatever was wrong with the old one went with it.
+                            recovery.Replaced(nextDay, at);
+                            encoderWatch = new EncoderWatch(format.FrameRate);
+                            lock (_encoderErrors) _encoderErrors.Clear();
+
                             Report($"Capture: midnight - the recording carries on into folder " +
                                    $"{next.Names?.Folder}, at frame {frames} " +
                                    $"({new Timecode(frames, format.FrameRate)} in).");
@@ -409,6 +429,71 @@ public sealed class SdiCapture : IDisposable
 
                         rollAt = at + RecordingSequence.FramesToNextDay(nextDay, format.FrameRate);
                         nextDay = nextDay.AddDays(1);
+                    }
+                }
+
+                // A broken encoder's replacement: started when the fault was seen (below), taken over
+                // on the frame its folder is named for.
+                if (upcoming is null && replacement is null &&
+                    recovery.Plan(frames, rollAt, out DateTime newStart, out long takeOverAt))
+                {
+                    CaptureRequest forNew = request with { Names = RecordingSequence.Next(newStart, request.NamePrefix) };
+
+                    ActivityLog.Shared.Warn(LogSource.Capture,
+                        $"Capture: starting a new encoder, to take over at {new Timecode(takeOverAt, format.FrameRate)} " +
+                        $"in folder {forNew.Names!.Value.Folder}. The recording and air carry on.",
+                        @event: "capture.encoderreplacing", correlation: SessionId);
+
+                    replacement = Task.Run(() => OpenForDay(forNew, format, pairs, ct, "a new encoder"));
+                }
+
+                if (replacement is { } pending && frames >= recovery.TakeOverAt)
+                {
+                    replacement = null;
+
+                    if (!pending.IsCompleted)
+                    {
+                        // Not ready at the frame its folder is named for: taking over late would put
+                        // everything it records early on Live Edit's ruler. Given up, and tried again
+                        // with longer to start.
+                        _ = pending.ContinueWith(t =>
+                        {
+                            if (!t.IsCompletedSuccessfully || t.Result is not { } late) return;
+                            late.Finish();
+                            late.RemoveIfEmpty(request.Paths);
+                        }, TaskScheduler.Default);
+
+                        recovery.TooSlow();
+                    }
+                    else if (pending.IsCompletedSuccessfully && pending.Result is { } fresh)
+                    {
+                        Encoder broken = encoder;
+
+                        encoder = fresh;
+                        _ffmpeg = fresh.Ffmpeg;
+                        _audioPipe = fresh.Pipe;
+
+                        // Off this thread, and given up on after a few seconds: it is broken.
+                        _ = Task.Run(broken.Finish);
+
+                        Timecode from = new(recovery.BrokeAt, format.FrameRate), to = new(frames, format.FrameRate);
+                        recovery.Replaced(recovery.NewFolderStart, frames);
+                        encoderWatch = new EncoderWatch(format.FrameRate);
+                        lock (_encoderErrors) _encoderErrors.Clear();
+
+                        ActivityLog.Shared.Ok(LogSource.Capture,
+                            $"Capture: RECORDING AGAIN from {to}, into folder {fresh.Names?.Folder} - a new encoder took over. " +
+                            $"Nothing from {from} to {to} is in the files; air and the delay were not affected.",
+                            @event: "capture.encoderreplaced", correlation: SessionId,
+                            detail: $"folder {fresh.Names?.Folder}\nmissing from frame {recovery.BrokeAt}\nrecording again at frame {frames}");
+                        Message?.Invoke($"Capture: recording again from {to} - a new encoder took over.", false);
+
+                        try { EncoderReplaced?.Invoke(fresh.Names!.Value); }
+                        catch { /* a subscriber that throws must not stop a recording */ }
+                    }
+                    else
+                    {
+                        recovery.Failed();
                     }
                 }
 
@@ -460,7 +545,10 @@ public sealed class SdiCapture : IDisposable
                         bool taken = encoder.OfferVideo(picture);
                         if (!taken) dropped++;
 
-                        ReportEncoderState(encoderWatch.Note(taken), frames, format.FrameRate);
+                        EncoderState encoderState = encoderWatch.Note(taken);
+                        if (encoderState == EncoderState.Stalled) recovery.Break(frames - EncoderWatch.StallSeconds * (long)format.FrameRate);
+
+                        ReportEncoderState(encoderState, frames, format.FrameRate, recovery.CanReplace);
 
                         if (PreviewFrame is not null && size >= (uint)format.FrameBytes &&
                             frames % previewEvery == 0)
@@ -571,7 +659,25 @@ public sealed class SdiCapture : IDisposable
                     bool exited;
                     try { exited = encoder.Ffmpeg.HasExited; } catch (InvalidOperationException) { exited = false; }
 
-                    if (exited)
+                    if (exited && recovery.CanReplace)
+                    {
+                        // Replaced rather than stopped: see EncoderRecovery. Said once, when it is first seen.
+                        if (!recovery.Broken)
+                        {
+                            string? reason;
+                            lock (_encoderErrors) reason = _encoderErrors.LastOrDefault();
+
+                            ActivityLog.Shared.Error(LogSource.Capture,
+                                $"Capture: the encoder stopped at {new Timecode(frames, format.FrameRate)}" +
+                                (reason is null ? "" : $" ({reason})") +
+                                " - a new one is being started, and the recording carries on. Air is not affected.",
+                                @event: "capture.encoderstopped", correlation: SessionId);
+                            Message?.Invoke("Capture: the encoder stopped - starting a new one.", true);
+                        }
+
+                        recovery.Break(frames);
+                    }
+                    else if (exited)
                     {
                         Fail($"Capture: the encoder stopped at frame {frames} " +
                              $"({new Timecode(frames, format.FrameRate)}) - nothing after that point was " +
@@ -664,6 +770,19 @@ public sealed class SdiCapture : IDisposable
         {
             encoder?.Finish();
 
+            // A replacement still starting when the recording ended: closed, and its empty folders taken away.
+            if (replacement is { } spare)
+            {
+                StorePaths store = request.Paths;
+
+                _ = spare.ContinueWith(t =>
+                {
+                    if (!t.IsCompletedSuccessfully || t.Result is not { } unused) return;
+                    unused.Finish();
+                    unused.RemoveIfEmpty(store);
+                }, TaskScheduler.Default);
+            }
+
             // A next day's encoder that was started but never handed a frame - the recording
             // stopped in the last seconds before midnight. Closed, and its empty folders taken
             // away, so the store does not grow a day that holds nothing.
@@ -744,7 +863,7 @@ public sealed class SdiCapture : IDisposable
     /// feeds the delay line, so stopping here would take whatever is on air off it a delay later,
     /// because of a fault in the files. The operator is told, and decides.
     /// </summary>
-    private void ReportEncoderState(EncoderState state, long frame, int frameRate)
+    private void ReportEncoderState(EncoderState state, long frame, int frameRate, bool replacing)
     {
         if (state == EncoderState.Running) return;
 
@@ -765,7 +884,9 @@ public sealed class SdiCapture : IDisposable
         string text = $"Capture: NOT RECORDING - the encoder has taken no frames for " +
                       $"{EncoderWatch.StallSeconds} s, at {at}. " +
                       (reason is null ? "It gave no reason. " : $"It said: {reason} ") +
-                      "Anything on air carries on. Check the disk, then stop and record again.";
+                      (replacing
+                          ? "A new encoder is being started; the recording and air carry on. If it happens again, check the disk and the memory."
+                          : "Anything on air carries on. Check the disk, then stop and record again.");
 
         ActivityLog.Shared.Error(LogSource.Capture, text, @event: "capture.encoderstalled", correlation: SessionId);
         Message?.Invoke(text, true);
@@ -810,7 +931,8 @@ public sealed class SdiCapture : IDisposable
     /// The encoder for the next day's folder, started ahead of midnight. Null when it could not
     /// be: the recording then carries on in the old day's folder rather than stopping, and says so.
     /// </summary>
-    private Encoder? OpenForDay(CaptureRequest request, CaptureFormat format, int pairs, CancellationToken ct)
+    private Encoder? OpenForDay(CaptureRequest request, CaptureFormat format, int pairs, CancellationToken ct,
+                                string what = "the new day's folder")
     {
         try
         {
@@ -824,7 +946,7 @@ public sealed class SdiCapture : IDisposable
         catch (Exception ex)
         {
             ActivityLog.Shared.Warn(LogSource.Capture,
-                $"Capture: could not start the new day's folder {request.Names?.Folder} ({ex.Message}). " +
+                $"Capture: could not start {what} in folder {request.Names?.Folder} ({ex.Message}). " +
                 "The recording carries on in the folder it is in.",
                 @event: "capture.rollfailed", correlation: SessionId);
             return null;

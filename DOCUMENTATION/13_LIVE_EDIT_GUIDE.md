@@ -164,6 +164,44 @@ Choose the mode by what should happen to the recording:
 
 To remove an item, click it on its lane and press **Del**. To change its sound, click it and press **[** or **]**.
 
+### Graphics: pictures over the programme
+
+Graphics are PNG pictures, with their transparency, and animated GIFs laid over the picture on air. Examples are a logo, a sponsor card or a lower third.
+
+1. Open the **GRAPHICS** tab beside Ingest Media and press **Import**. Only PNG and GIF files can be chosen. They are copied into the `graphics` folder beside `media` in the Emerald folder, which git ignores. You can also drop files from Explorer onto the list.
+2. Drag a picture from the list onto the big screen. It goes on the **GRAPHICS** lane at the top of the timeline:
+   - It starts at the playhead and lasts 10 seconds.
+   - It keeps its own size, centred where you dropped it.
+   - It goes on the lowest lane free for that stretch. A higher lane is drawn on top on air.
+3. On the lane:
+   - Drag the middle of a block to move it.
+   - Drag either edge to make it shorter or longer.
+   - Click it to select it. **Del** removes it.
+4. The selected graphic's properties open at the left of the big screen:
+   - **X, Y:** its position, in pixels of the 1920x1080 picture.
+   - **W, H:** its size. It starts at the picture's own size; **Real size** puts that back, and **Keep shape** changes both together.
+   - **Fade in, Fade out:** in seconds. 0 means it cuts in or out.
+   - **Timing:** its start, length and end.
+
+   Drag a number left or right to change it (Shift: faster, Ctrl: finer), or click it and type.
+5. You can also move the selected graphic by dragging it on the big screen, or size it by dragging a corner. Hold Shift to change its shape.
+
+The big screen shows the graphics under the playhead as air will show them, fades and GIF animation included.
+
+**Text.** Press **Add text** on the Graphics tab. A text graphic goes on the lane at the playhead for 10 seconds, centred on the screen, with "Your text here" selected so you can type over it. It moves, trims, sizes and fades exactly like a picture. Its properties add:
+- **Text:** the words. Enter starts a new line.
+- **Font, Size, B, I:** any font installed on the machine, its size in programme pixels, bold and italic.
+- **Lines:** to the left, centred or to the right, for text of more than one line.
+- **Colour:** click the swatch for a picker (drag in the square for shade, along the bar for hue, or click a common colour), or type hex in the box and press Enter: `#RRGGBB`, `#RGB`, or `#AARRGGBB` for see-through text.
+
+Changing the words, font or size keeps the graphic stretched as much as before; **Text size** sets it back to the text's own size. Text is sharp at any size, because air is given it drawn at exactly the size it is shown.
+
+**On air.** A graphic goes to air with the timeline, through Go Live or the playback deck's tidal lock, when the on-air marker reaches it. It goes out on SDI and on the IP stream alike. It stays on the pictures it was laid over: over an ingest item it follows that item's media, and an insert or a deleted scene before it does not shift it off them.
+
+**The no edit zone applies.** Once air has reached a graphic's start, it cannot be moved, resized, faded differently at the start, or removed. Its end can still be dragged later, as long as the end is ahead of the zone. A file that is missing when air reaches it is left off and logged (`graphics.missing`); air carries on.
+
+The timeline, graphics included, is not saved when Live Edit closes, as before.
+
 ### Delete a scene
 
 1. Mark the range and press **Delete Scene**.
@@ -423,10 +461,11 @@ These work in the go-to box. The Place and Bookmarks boxes use the same rules, b
 |---|---|
 | Board | Boards that have a TX port |
 | TX ports | Tick the ports to send on. A port another transmission holds is greyed out, with its user named. |
+| IP stream only (no SDI) | Go live without the card: air is paced by the computer's clock and goes out as the IP stream alone. Ticking it unticks every port; unticking the last port ticks it. The IP stream is then ticked and cannot be unticked. With no board, it is ticked and is the only choice. |
 | Delay | No delay, 30 s, 1, 2, 5 or 10 min, **from first segment**, or **when first segment is ready**. The last two settle the delay from how much is recorded when the deck hands over. |
 | Insert room | How much the delay may grow from inserts: none to 30 min. Nothing is taken for it until an insert is placed; each second of insert then takes about 16 MB of memory for the rest of the show. The delay readout's tooltip shows the room left and the memory in use. |
 | Summary | The delay, the most it can grow to, about how much disk the buffer needs, and the ports |
-| **Cancel** / **Go Live** | Go Live needs a board and at least one port, and saves these choices for next time |
+| **Cancel** / **Go Live** | Go Live needs a board and at least one port, or IP only and an address under Send to. It saves these choices for next time; the ports are remembered through IP only. |
 
 ### Place ingest media dialog
 
@@ -521,7 +560,7 @@ The lower list is Live Edit's part of the application log. **Clear** empties thi
 | `Click the audio lane to pick up a piece of sound first` | Click the AUDIO lane, then adjust. |
 | `The marked range runs into an ingest item or a scene cut.` | Delete the scene on either side of the item. |
 | `Cannot go live: ffmpeg was not found` | Install ffmpeg or set its path. See [Installation](09_INSTALLATION_AND_DEPLOYMENT.md). |
-| `No board with a TX port was found.` | Check the card and its driver. |
+| `No board with a TX port was found. Air can go out as the IP stream only.` | Check the card and its driver, or go live IP only. |
 | `... no preview copy beside it` | Export the range again. |
 
 ## Known issues

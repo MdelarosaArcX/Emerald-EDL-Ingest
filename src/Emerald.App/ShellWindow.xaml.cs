@@ -177,6 +177,7 @@ public partial class ShellWindow : Window
         _capture.Finished += OnCaptureFinished;
         _capture.FormatDetected += OnCaptureFormat;
         _capture.Rolled += OnCaptureRolled;
+        _capture.EncoderReplaced += OnEncoderReplaced;
 
         // Armed and disarmed on the playback deck, acted on here - this is the side that
         // holds the receiver and therefore the only side that can open a delay line.
@@ -199,6 +200,7 @@ public partial class ShellWindow : Window
         VideoBitrateCombo.ItemsSource = RecordingProfile.ProxyBitrates;
         ProxyEncoderCombo.ItemsSource = RecordingProfile.ProxyEncoders;
         DelayReadyCombo.ItemsSource = DelayReadyChoices;
+        DelayRamCombo.ItemsSource = DelayRamChoices;
         AudioBitrateCombo.ItemsSource = RecordingProfile.AudioBitrates;
         SampleRateCombo.ItemsSource = RecordingProfile.SampleRates;
         SegmentCombo.ItemsSource = RecordingProfile.SegmentLengths;
@@ -621,6 +623,8 @@ public partial class ShellWindow : Window
         Select(VideoBitrateCombo, RecordingProfile.ProxyBitrates, profile.ProxyBitrateKbps);
         Select(ProxyEncoderCombo, RecordingProfile.ProxyEncoders, profile.GpuProxy);
         Select(DelayReadyCombo, DelayReadyChoices, _settings.KeepDelayReady);
+        Select(DelayRamCombo, DelayRamChoices, _settings.DelayRamLimitGb);
+        DelayLine.MemoryLimitSetting = Math.Max(0, _settings.DelayRamLimitGb) * (1L << 30);
         Select(AudioBitrateCombo, RecordingProfile.AudioBitrates, profile.AudioBitrateKbps);
         Select(SampleRateCombo, RecordingProfile.SampleRates, profile.AudioSampleRate);
         Select(SegmentCombo, RecordingProfile.SegmentLengths, profile.SegmentSeconds);
@@ -2373,6 +2377,32 @@ public partial class ShellWindow : Window
             @event: "delay.readychoice");
     }
 
+    /// <summary>The delay's memory limit: automatic (half the machine's memory), or a size. See <see cref="AppSettings.DelayRamLimitGb"/>.</summary>
+    private static readonly IReadOnlyList<RecordingOption<int>> DelayRamChoices = new[]
+    {
+        new RecordingOption<int>(0, $"Auto ({DelayLine.AutomaticMemoryLimit / (double)(1L << 30):F0} GB)"),
+        new RecordingOption<int>(8, "8 GB"),
+        new RecordingOption<int>(12, "12 GB"),
+        new RecordingOption<int>(16, "16 GB"),
+        new RecordingOption<int>(24, "24 GB"),
+        new RecordingOption<int>(32, "32 GB"),
+        new RecordingOption<int>(48, "48 GB"),
+    };
+
+    private void DelayRam_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || DelayRamCombo.SelectedItem is not RecordingOption<int> choice) return;
+
+        _settings.DelayRamLimitGb = choice.Value;
+        _settings.Save();
+        DelayLine.MemoryLimitSetting = Math.Max(0, choice.Value) * (1L << 30);
+
+        ActivityLog.Shared.Info(LogSource.Capture,
+            $"DELAY  memory limit {choice.Label}: the delay's ring and its inserts together never take more. " +
+            "The ring takes it from the next recording; inserts at once.",
+            @event: "delay.ramlimit");
+    }
+
     private void StorageLimit_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
@@ -2497,19 +2527,28 @@ public partial class ShellWindow : Window
     /// else about it has changed - it is the same recording, the same frame count, the same
     /// delay - so only the segment watch moves, and the old one is kept for its last segment.
     /// </summary>
-    private void OnCaptureRolled(RecordingNames names)
+    private void OnCaptureRolled(RecordingNames names) => MoveSegmentWatch(names, newDay: true);
+
+    /// <summary>
+    /// A broken encoder was replaced: the same recording, frame count and delay, carried on into a
+    /// folder of its own - for the segment watch, exactly what midnight is.
+    /// </summary>
+    private void OnEncoderReplaced(RecordingNames names) => MoveSegmentWatch(names, newDay: false);
+
+    private void MoveSegmentWatch(RecordingNames names, bool newDay)
     {
         Dispatcher.BeginInvoke(() =>
         {
             if (_segments is null || _segmentRoot is not { } folder) return;
 
+            // The last segment of the one before is still announced from here.
             _previousSegments = _segments;
             _segments = new SegmentWatch(folder, _segmentPrefix ?? "", _recordStartedUtc, names.Folder);
 
             ActivityLog.Shared.Ok(LogSource.Capture,
-                $"NEW DAY  the recording carries on into folder {names.Folder}, segments from " +
-                $"{names.FirstFile(RecordingProfile.LowRes.Extension)}. Nothing stopped.",
-                @event: "capture.newday",
+                (newDay ? "NEW DAY  the recording carries on into folder " : "NEW ENCODER  the recording carries on into folder ") +
+                $"{names.Folder}, segments from {names.FirstFile(RecordingProfile.LowRes.Extension)}. Nothing stopped.",
+                @event: newDay ? "capture.newday" : "capture.newencoder",
                 correlation: _capture.SessionId,
                 file: Path.Combine(folder.Low, names.Folder),
                 detail: $"folder {names.Folder}\nfirst number {names.Start}");

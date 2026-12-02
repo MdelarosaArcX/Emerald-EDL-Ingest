@@ -267,8 +267,11 @@ internal sealed class IpInput : ICaptureInput
 {
     private const int SampleRate = 48000;
 
-    /// <summary>How long to wait for the first picture before saying there is none.</summary>
+    /// <summary>How long one connection may take to give its first picture before it is tried again.</summary>
     private static readonly TimeSpan FirstPictureWait = TimeSpan.FromSeconds(20);
+
+    /// <summary>How long a recording waits for the stream's first picture before it starts in black without it.</summary>
+    internal static TimeSpan StartWait = TimeSpan.FromSeconds(10);
 
     /// <summary>Nothing from ffmpeg for this long and it is started again.</summary>
     private static readonly TimeSpan Stall = TimeSpan.FromSeconds(5);
@@ -330,11 +333,22 @@ internal sealed class IpInput : ICaptureInput
         {
             if (ct.IsCancellationRequested) { problem = "stopped before the IP stream gave a picture."; return null; }
 
-            if (waited.Elapsed > FirstPictureWait)
+            if (waited.Elapsed > StartWait)
             {
-                problem = $"no picture from the IP stream {_source.Shown} after {FirstPictureWait.TotalSeconds:F0} s" +
-                          (_lastError is { } e ? $" - {e}" : " - is it sending, and is the address right?");
-                return null;
+                // Recording starts anyway, in black and silence, as it carries on through a stream
+                // that stops: the reader keeps connecting, and the picture comes in when it does.
+                // The recording has one pair of sound unless the stream has said otherwise by now.
+                Interlocked.CompareExchange(ref _pairs, 1, 0);
+                _lost = true;
+
+                ActivityLog.Shared.Warn(LogSource.Capture,
+                    $"IP INPUT no picture from {_source.Shown} after {StartWait.TotalSeconds:F0} s" +
+                    (_lastError is { } e ? $" ({e})" : "") +
+                    " - recording black and silence until it comes. Check the address if it never does.",
+                    @event: "ipinput.lost", correlation: _session);
+                _say("IP stream: no picture yet - recording black until it comes.", true);
+
+                return _format;
             }
 
             Thread.Sleep(50);
@@ -414,8 +428,9 @@ internal sealed class IpInput : ICaptureInput
         return true;
     }
 
+    /// <summary>The frame's sound; none on black, which also lets the meters fall rather than hold the last level.</summary>
     public int ReadAudio(SdiAudioReader audio) =>
-        _current.Audio is { } chunk ? audio.Load(chunk, chunk.Length, Math.Max(1, _pairs) * 2) : 0;
+        audio.Load(_current.Audio ?? [], _current.Audio?.Length ?? 0, Math.Max(1, _pairs) * 2);
 
     public void Unlock() { }
 
@@ -442,11 +457,10 @@ internal sealed class IpInput : ICaptureInput
             int? found = IpReaderCommand.CountAudioTracks(_ffmpeg, url, TimeSpan.FromSeconds(10), ct);
             if (ct.IsCancellationRequested) return;
 
-            if (_pairs == 0)
-            {
-                _pairs = Math.Clamp(found ?? 1, 1, IpReaderCommand.MaxTracks);
-                if (found == 0) _noAudio = true;
-            }
+            // Unless the recording already started without it, in black, with one pair.
+            if (Interlocked.CompareExchange(ref _pairs, Math.Clamp(found ?? 1, 1, IpReaderCommand.MaxTracks), 0) == 0 &&
+                found == 0)
+                _noAudio = true;
 
             int tracks = _noAudio || found == 0 ? 0 : Math.Min(found ?? 1, _pairs);
 
@@ -499,6 +513,7 @@ internal sealed class IpInput : ICaptureInput
         foreach (string a in IpReaderCommand.Arguments(url, format, pipeName, tracks, withAudio ? _pairs : 0)) info.ArgumentList.Add(a);
 
         using Process ff = Process.Start(info) ?? throw new InvalidOperationException("Could not start ffmpeg for the IP stream.");
+        ChildProcessJob.Adopt(ff);
         _ffmpegProcess = ff;
         MemoryGauges.NameChild(ff.Id, "IP input reader");
 

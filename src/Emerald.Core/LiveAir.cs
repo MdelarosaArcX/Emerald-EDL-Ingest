@@ -290,6 +290,17 @@ public sealed class LiveAir : IEdlPlayback
         get { lock (_gate) return _audioEdits; }
     }
 
+    private IReadOnlyList<GraphicSpan> _graphics = Array.Empty<GraphicSpan>();
+
+    /// <summary>
+    /// The pictures laid over the programme from Live Edit's Graphics lane, from the same revision
+    /// as the cues. Read by the transmitter every frame.
+    /// </summary>
+    public IReadOnlyList<GraphicSpan> Graphics
+    {
+        get { lock (_gate) return _graphics; }
+    }
+
     // ------------------------------------------------------------------ the EDL handshake
 
     private long _acceptedVersion;
@@ -331,7 +342,8 @@ public sealed class LiveAir : IEdlPlayback
             {
                 long? changed = EdlDiff.EarliestChange(_cues, revision.Cues);
                 long? level = global::Emerald.Core.AudioEdits.FirstDifference(_audioEdits, revision.AudioEdits);
-                long first = Math.Min(changed ?? long.MaxValue, level ?? long.MaxValue);
+                long? picture = global::Emerald.Core.Graphics.FirstDifference(_graphics, revision.GraphicSpans);
+                long first = Math.Min(Math.Min(changed ?? long.MaxValue, level ?? long.MaxValue), picture ?? long.MaxValue);
 
                 if (first <= committed)
                     return new EdlReceipt(EdlVerdict.TooLate, revision.Version, revision.TransactionId,
@@ -341,6 +353,7 @@ public sealed class LiveAir : IEdlPlayback
 
             _cues = revision.Cues;
             _audioEdits = revision.AudioEdits;
+            _graphics = revision.GraphicSpans;
             _acceptedVersion = revision.Version;
             _acceptedTransaction = revision.TransactionId;
 
@@ -523,6 +536,7 @@ public sealed class LiveAir : IEdlPlayback
             RecordingStartedAt = null;
             _cues = Array.Empty<LiveCue>();
             _audioEdits = Array.Empty<AudioEdit>();
+            _graphics = Array.Empty<GraphicSpan>();
             ClearPosition();
             Detail = reason;
         }
