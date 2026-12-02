@@ -245,6 +245,69 @@
                     <TextBlock x:Name="GraphicInfo" Foreground="{StaticResource Muted}" FontSize="10.5"
                                TextWrapping="Wrap" Margin="0,0,0,10"/>
 
+                    <!-- A text graphic's words and look. Only for text. -->
+                    <StackPanel x:Name="GraphicTextProps" Visibility="Collapsed">
+                        <TextBlock Text="TEXT" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <TextBox x:Name="GraphicTextBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="48"
+                                 MaxHeight="120" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"
+                                 TextChanged="GraphicText_Changed" ToolTip="The words. Enter starts a new line."/>
+
+                        <TextBlock Text="FONT" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <ComboBox x:Name="GraphicFont" Height="24" Margin="0,0,0,6"
+                                  SelectionChanged="GraphicTextStyle_Changed" ToolTip="The font">
+                            <ComboBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel/>
+                                </ItemsPanelTemplate>
+                            </ComboBox.ItemsPanel>
+                        </ComboBox>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="30"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Size" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            <local:ScrubBox x:Name="GraphicFontSize" Grid.Column="1" Minimum="8" Maximum="600"
+                                            ValueChanged="GraphicTextStyle_Changed"/>
+                            <ToggleButton x:Name="GraphicBold" Grid.Column="2" Content="B" FontWeight="Bold" Width="26" Height="24"
+                                          Margin="6,0,0,0" Style="{StaticResource IpSmallToggle}"
+                                          Click="GraphicTextStyle_Changed" ToolTip="Bold"/>
+                            <ToggleButton x:Name="GraphicItalic" Grid.Column="3" Content="I" FontStyle="Italic" Width="26" Height="24"
+                                          Margin="4,0,0,0" Style="{StaticResource IpSmallToggle}"
+                                          Click="GraphicTextStyle_Changed" ToolTip="Italic"/>
+                        </Grid>
+                        <ComboBox x:Name="GraphicAlign" Height="24" Margin="0,0,0,8"
+                                  SelectionChanged="GraphicTextStyle_Changed" ToolTip="How the lines line up">
+                            <ComboBoxItem Content="Lines to the left"/>
+                            <ComboBoxItem Content="Lines centred"/>
+                            <ComboBoxItem Content="Lines to the right"/>
+                        </ComboBox>
+
+                        <TextBlock Text="COLOUR" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="GraphicColorSwatch" Width="36" Height="24" Padding="0"
+                                    Style="{StaticResource GhostButton}" Click="GraphicColorSwatch_Click"
+                                    ToolTip="Pick a colour">
+                                <Border x:Name="GraphicColorFill" Width="28" Height="16" CornerRadius="2"
+                                        BorderBrush="#60FFFFFF" BorderThickness="1" Background="White"/>
+                            </Button>
+                            <TextBox x:Name="GraphicColorHex" Grid.Column="1" Height="24" Margin="6,0,0,0"
+                                     FontFamily="Consolas" VerticalContentAlignment="Center"
+                                     KeyDown="GraphicColorHex_KeyDown" LostKeyboardFocus="GraphicColorHex_LostFocus"
+                                     ToolTip="Hex: #RRGGBB, or #AARRGGBB for see-through. Enter to take it."/>
+                        </Grid>
+                        <Popup x:Name="GraphicColorPopup" PlacementTarget="{Binding ElementName=GraphicColorSwatch}"
+                               Placement="Bottom" StaysOpen="False" AllowsTransparency="True" VerticalOffset="4">
+                            <local:ColorPicker x:Name="GraphicColorPicker"/>
+                        </Popup>
+                    </StackPanel>
+
                     <TextBlock Text="POSITION" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
                     <Grid Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
@@ -273,7 +336,7 @@
                         <local:ScrubBox x:Name="GraphicH" Grid.Column="3" Minimum="1" Maximum="4320" ValueChanged="GraphicSize_Changed"/>
                     </Grid>
                     <DockPanel Margin="0,0,0,10">
-                        <Button DockPanel.Dock="Right" Content="Real size" Style="{StaticResource GhostButton}"
+                        <Button x:Name="GraphicRealSizeButton" DockPanel.Dock="Right" Content="Real size" Style="{StaticResource GhostButton}"
                                 Height="22" FontSize="10.5" Padding="8,0" Click="GraphicRealSize_Click"
                                 ToolTip="Back to the picture's own width and height"/>
                         <CheckBox x:Name="GraphicLockAspect" Content="Keep shape" IsChecked="True"
@@ -434,6 +497,11 @@
                                 Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
                                 Padding="9,0" Margin="0,0,6,0" Click="ImportGraphics_Click"
                                 ToolTip="Import PNG and GIF pictures"/>
+                        <!-- A text graphic, typed here: on the timeline at the playhead, centred on the screen. -->
+                        <Button x:Name="AddTextButton" Content="Add text" Visibility="Collapsed"
+                                Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
+                                Padding="9,0" Margin="0,0,6,0" Click="AddText_Click"
+                                ToolTip="Put a text graphic on the timeline at the playhead"/>
                         <Button x:Name="IngestSettingsButton" Content="Path" Visibility="Collapsed"
                                 Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
                                 Padding="9,0" Margin="0,0,6,0" Click="IngestSettings_Click"

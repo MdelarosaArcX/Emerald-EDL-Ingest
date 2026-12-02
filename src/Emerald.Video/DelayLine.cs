@@ -1703,16 +1703,23 @@ public sealed class DelayLine : IDelayLine, IDisposable
     {
         int rate = Math.Max(1, FrameRate);
         long wanted = slots;
-        long room = Math.Max(0, AvailablePhysical() - MemoryReserve);
+        long free = Math.Max(0, AvailablePhysical() - MemoryReserve);
+        long limit = MemoryLimit;
+        long room = Math.Min(free, limit);
         if (slots * _stride > room) slots = room / _stride;
 
         // Short of the delay and its guard it is worse than none: a transmitter a delay behind would
         // have every frame written out of memory and read back off the disk.
         if (slots < Math.Max(required, 1))
         {
+            long needed = Math.Max(required, 1) * _stride;
+
             ActivityLog.Shared.Warn(LogSource.TidalLock,
-                $"DELAY  not enough free memory to hold the delay in RAM: {Describe(room)} to spare after leaving " +
-                $"{Describe(MemoryReserve)} for everything else, and {Describe(Math.Max(required, 1) * _stride)} needed.",
+                limit < free
+                    ? $"DELAY  the delay needs {Describe(needed)} of RAM and its memory limit is {Describe(limit)}, so it is " +
+                      "held on disk instead. Raise the limit (capture deck, Delay RAM) or choose a shorter delay."
+                    : $"DELAY  not enough free memory to hold the delay in RAM: {Describe(free)} to spare after leaving " +
+                      $"{Describe(MemoryReserve)} for everything else, and {Describe(needed)} needed.",
                 @event: "delay.memoryshort", file: Path);
             return;
         }
@@ -1739,7 +1746,8 @@ public sealed class DelayLine : IDelayLine, IDisposable
             (slots < wanted
                 ? $", of the {Describe(TimeSpan.FromSeconds(wanted / (double)rate))} asked for - all that memory could spare"
                 : "") +
-            $". {Describe(Math.Max(0, AvailablePhysical()))} of memory was free.",
+            $". {Describe(Math.Max(0, AvailablePhysical()))} of memory was free; the delay may take " +
+            $"{Describe(limit)} in all, inserts included{(MemoryLimitSetting > 0 ? "" : " (half of this machine's memory)")}.",
             @event: "delay.memory", file: Path);
 
         _ramLocking = Task.Run(LockMemoryRing);
@@ -1919,6 +1927,31 @@ public sealed class DelayLine : IDelayLine, IDisposable
         var status = new MemoryStatusEx { Length = (uint)sizeof(MemoryStatusEx) };
         return GlobalMemoryStatusEx(ref status) ? (long)status.AvailPhys : 0;
     }
+
+    internal static unsafe long TotalPhysical()
+    {
+        var status = new MemoryStatusEx { Length = (uint)sizeof(MemoryStatusEx) };
+        return GlobalMemoryStatusEx(ref status) ? (long)status.TotalPhys : 0;
+    }
+
+    /// <summary>
+    /// The limit set on the delay's memory, in bytes; 0 for automatic. Set by the application from
+    /// its settings; read when a line opens and whenever an insert would take more.
+    /// </summary>
+    public static long MemoryLimitSetting { get; set; }
+
+    /// <summary>
+    /// The most RAM the delay may take in all - the ring held in memory and what inserts add to it,
+    /// compressed: <see cref="MemoryLimitSetting"/>, or half of the machine's memory. Without one the
+    /// ring took everything but a fixed reserve, and anything else that grew had nothing left.
+    /// </summary>
+    public static long MemoryLimit => MemoryLimitSetting > 0 ? MemoryLimitSetting : AutomaticMemoryLimit;
+
+    /// <summary>Half of the machine's memory: what the delay may take when no limit is set.</summary>
+    public static long AutomaticMemoryLimit => TotalPhysical() / 2;
+
+    /// <summary>RAM this line's ring holds: nothing for a line on disk.</summary>
+    public long MemoryBytes => _ramSlots * _stride;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryStatusEx

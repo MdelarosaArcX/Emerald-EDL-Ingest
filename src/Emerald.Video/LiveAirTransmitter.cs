@@ -76,13 +76,17 @@ public sealed class LiveAirTransmitter : IDisposable
     /// <param name="graphics">
     /// Read every frame for the pictures laid over the programme from Live Edit's Graphics lane.
     /// </param>
+    /// <param name="txChannels">
+    /// The card's TX ports to send air out of. None is IP only: air is paced by the computer's
+    /// clock and goes out as the IP stream alone, which must then be on.
+    /// </param>
     public LiveAirTransmitter(uint boardIndex, IReadOnlyList<int> txChannels, DelayLine line, TimeSpan delay,
                               string ffmpegPath, Func<IReadOnlyList<LiveCue>> cues,
                               Func<IReadOnlyList<AudioEdit>>? audioEdits = null,
                               Func<IReadOnlyList<GraphicSpan>>? graphics = null)
     {
-        if (txChannels.Count == 0)
-            throw new DelayLineException("No TX port was chosen to go live on.");
+        if (txChannels.Count == 0 && !WebStream.Shared.Current.Enabled)
+            throw new DelayLineException("No TX port was chosen and the IP stream is off: nothing would go to air.");
 
         if (!DelayFormats.TryMatch(line.Format, out VideoFormat? format, out string? problem))
             throw new DelayLineException(problem!);
@@ -104,9 +108,18 @@ public sealed class LiveAirTransmitter : IDisposable
     }
 
     private string Ports =>
-        _txChannels.Length == 1
-            ? $"TX{_txChannels[0]}"
-            : string.Join(", ", _txChannels.Select(c => $"TX{c}"));
+        _txChannels.Length switch
+        {
+            0 => "the IP stream",
+            1 => $"TX{_txChannels[0]}",
+            _ => string.Join(", ", _txChannels.Select(c => $"TX{c}")),
+        };
+
+    /// <summary>No TX port: air goes out as the IP stream alone, by the computer's clock.</summary>
+    private bool IpOnly => _txChannels.Length == 0;
+
+    /// <summary>Where air goes, for the messages: the ports and board, or the IP stream alone.</summary>
+    private string Where => IpOnly ? "the IP stream only (no SDI)" : $"{Ports} of board {_boardIndex}";
 
     /// <summary>
     /// Who holds the ports, by the name the decks show. Its own, so the playback deck's tidal
@@ -182,7 +195,9 @@ public sealed class LiveAirTransmitter : IDisposable
 
         try
         {
-            Report(DelayPhase.Opening, $"Opening {Ports} on board {_boardIndex} to go live at {_format.Name}...", 0);
+            Report(DelayPhase.Opening, IpOnly
+                ? $"Going live to the IP stream only (no SDI) at {_format.Name}, paced by the computer's clock..."
+                : $"Opening {Ports} on board {_boardIndex} to go live at {_format.Name}...", 0);
 
             // Refused rather than fought over: a port the playback deck or the EDL is already
             // sending on is somebody else's picture on air.
@@ -527,7 +542,7 @@ public sealed class LiveAirTransmitter : IDisposable
                 Announce(ref phase, _line.IsSealed ? DelayPhase.Draining : DelayPhase.OnAir,
                     _line.IsSealed
                         ? $"Playing out the last {Math.Max(0, _line.SealedAt - readSeq)} frames."
-                        : $"On air on {Ports} of board {_boardIndex}.",
+                        : $"On air on {Where}.",
                     written);
 
                 if (Counters.FramesOut % _format.FrameRate == 0) Report(phase, "", written);

@@ -62,6 +62,8 @@ public sealed class WebStream
     /// <summary>The stereo pairs the stream carries: as many as air has, a track each. Another number restarts the encoder.</summary>
     private int _pairs = 1;
     private FrameRegulator? _store;
+    private FrameRegulator? _kept;
+    private VideoFormat? _keptFormat;
     private int _generation;
     private long _seq;
 
@@ -255,7 +257,15 @@ public sealed class WebStream
                 _format ??= VideoFormats.Default;
                 format = _format;
                 pairs = _pairs;
-                _store = store = new FrameRegulator(format.FrameBytes, 2, 6, Math.Max(1, format.FrameRate / 2));
+                // The same store again for the same format: an encoder started again every few seconds
+                // (a server that will not answer) must not leave a store's pinned frames behind each time.
+                if (_kept is null || _keptFormat != format)
+                {
+                    _kept = new FrameRegulator(format.FrameBytes, 2, 6, Math.Max(1, format.FrameRate / 2));
+                    _keptFormat = format;
+                }
+
+                _store = store = _kept;
                 _generation = store.Reset();
                 _seq = 0;
             }
@@ -325,6 +335,19 @@ public sealed class WebStream
 
         using CancellationTokenRegistration onStop = ct.Register(() => { try { ff.Kill(); } catch { } });
 
+        // An ffmpeg that stops taking frames - stuck connecting to a server that took the connection
+        // and never answered - blocks the write below for good, and nothing is pulled from the store
+        // again. Ended after a while with nothing written, so it is started again and said.
+        long lastWrite = Environment.TickCount64;
+        bool stuck = false;
+        using var watchdog = new Timer(_ =>
+        {
+            if (Environment.TickCount64 - Interlocked.Read(ref lastWrite) < StuckAfterMs) return;
+
+            stuck = true;
+            try { ff.Kill(); } catch { }
+        }, null, 1000, 1000);
+
         // ffmpeg opens the sound only once the picture has told it what input 0 is, so the picture
         // goes first while the pipe waits; the frames sent before it connected get silence then.
         Task connected = pipe.WaitForConnectionAsync(ct);
@@ -354,6 +377,7 @@ public sealed class WebStream
                 }
 
                 picture.Write(frame.Video, 0, format.FrameBytes);
+                Interlocked.Exchange(ref lastWrite, Environment.TickCount64);
                 videoWritten++;
                 Interlocked.Increment(ref _sent);
 
@@ -394,8 +418,14 @@ public sealed class WebStream
             try { if (!ff.WaitForExit(3000)) ff.Kill(); } catch { }
         }
 
+        if (stuck)
+            return $"ffmpeg took no frames for {StuckAfterMs / 1000} s - the server took the connection and did not answer";
+
         return lastError is null ? null : (lastError.Length > 160 ? lastError[..160] + "…" : lastError);
     }
+
+    /// <summary>Nothing written to the encoder for this long and it is ended and started again.</summary>
+    internal static long StuckAfterMs { get; set; } = 10_000;
 
     private void SetState(string state)
     {
@@ -520,15 +550,16 @@ public static class VideoFormats
 }
 
 /// <summary>
-/// Opens an air output: the card's port or ports as always, or - with no SDI board - one paced by
-/// the computer's clock. Either way wrapped so what goes to air goes to the IP stream too.
+/// Opens an air output: the card's port or ports as always, or - with no SDI board, or no TX port
+/// chosen (IP only) - one paced by the computer's clock. Either way wrapped so what goes to air goes
+/// to the IP stream too.
 /// </summary>
 public static class AirOutputs
 {
     public static ISdiOutput Open(uint boardIndex, IReadOnlyList<int> txChannels, VideoFormat format,
                                   uint queueDepth = SdiOutput.DefaultQueueDepth)
     {
-        ISdiOutput output = WebStream.Shared.AirWithoutCard
+        ISdiOutput output = WebStream.Shared.AirWithoutCard || txChannels.Count == 0
             ? new SoftClockOutput(format)
             : txChannels.Count == 1
                 ? SdiOutput.Open(boardIndex, txChannels[0], format, queueDepth)

@@ -15,6 +15,10 @@ namespace Emerald.Core;
 /// <param name="FadeInFrames">Frames it takes to fade up from nothing. 0 is a cut.</param>
 /// <param name="FadeOutFrames">Frames it takes to fade away at its end. 0 is a cut.</param>
 /// <param name="Layer">The lane it is on: a higher one is drawn over a lower one.</param>
+/// <param name="Text">
+/// Set for a text graphic, typed in Live Edit rather than imported: then <paramref name="Path"/> is
+/// empty, and the text is drawn into a picture of its own when it goes to air.
+/// </param>
 public sealed record GraphicItem(
     string Id,
     string Path,
@@ -26,11 +30,43 @@ public sealed record GraphicItem(
     int Height,
     long FadeInFrames = 0,
     long FadeOutFrames = 0,
-    int Layer = 0)
+    int Layer = 0,
+    GraphicText? Text = null)
 {
     public long EndFrame => StartFrame + Frames;
 
-    public string Name => System.IO.Path.GetFileName(Path);
+    public string Name => Text is { } text ? $"Text: {text.Label}" : System.IO.Path.GetFileName(Path);
+}
+
+public enum GraphicTextAlign { Left, Center, Right }
+
+/// <summary>
+/// What a text graphic says and how it looks. Its own size is the text's size at
+/// <see cref="Size"/>; the graphic's width and height stretch that, as they do a picture's.
+/// </summary>
+/// <param name="Text">The words; a new line starts a new line.</param>
+/// <param name="Font">A font family installed on this machine.</param>
+/// <param name="Size">The font size, in programme pixels.</param>
+/// <param name="Color">#RRGGBB, or #AARRGGBB when it is see-through; see <see cref="Graphics.TryParseColor"/>.</param>
+public sealed record GraphicText(
+    string Text,
+    string Font = "Segoe UI",
+    double Size = 72,
+    bool Bold = true,
+    bool Italic = false,
+    string Color = "#FFFFFF",
+    GraphicTextAlign Align = GraphicTextAlign.Left)
+{
+    /// <summary>Its first line, short enough for the lane.</summary>
+    public string Label
+    {
+        get
+        {
+            string line = Text.Split('\n')[0].Trim('\r', ' ');
+            if (line.Length == 0) return "(empty)";
+            return line.Length > 32 ? line[..31] + "…" : line;
+        }
+    }
 }
 
 /// <summary>
@@ -90,6 +126,28 @@ public static class Graphics
 
     public static bool IsImage(string path) =>
         Extensions.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Reads a colour typed as hex: #RGB, #RRGGBB or #AARRGGBB, the # optional, any case. Gives
+    /// it back as 0xAARRGGBB and in the one spelling stored: #RRGGBB, or #AARRGGBB when it is not
+    /// fully opaque, upper case.
+    /// </summary>
+    public static bool TryParseColor(string? text, out uint argb, out string normal)
+    {
+        argb = 0;
+        normal = "";
+
+        string hex = (text ?? "").Trim().TrimStart('#');
+
+        if (hex.Length == 3) hex = string.Concat(hex.Select(c => $"{c}{c}"));
+        if (hex.Length == 6) hex = "FF" + hex;
+
+        if (hex.Length != 8 || !uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out argb))
+            return false;
+
+        normal = (argb >> 24) == 0xFF ? $"#{argb & 0xFFFFFF:X6}" : $"#{argb:X8}";
+        return true;
+    }
 
     /// <summary>
     /// How opaque an item is at <paramref name="imageFrame"/> of its <paramref name="frames"/>:

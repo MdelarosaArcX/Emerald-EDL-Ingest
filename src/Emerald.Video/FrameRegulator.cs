@@ -110,6 +110,14 @@ public sealed class FrameRegulator
         }
     }
 
+    /// <summary>
+    /// Frames are let go at the push as well as at the pull, past this many. The pull keeps the store
+    /// to <c>maxQueue</c>, but only while something is pulling: a taker that has stopped - an encoder
+    /// stuck connecting - would otherwise leave every frame pushed in memory, four megabytes each at
+    /// 25 a second, until the machine ran out. Room for the pull's own trimming, and no more.
+    /// </summary>
+    private int HardLimit => _maxQueue * 2;
+
     public void PushVideo(int generation, long seq, byte[] frame)
     {
         lock (_gate)
@@ -117,6 +125,12 @@ public sealed class FrameRegulator
             if (generation != _generation) { _free.Push(frame); return; }
             _video.Enqueue((frame, seq));
             _videoTail = Math.Max(_videoTail, seq);
+
+            while (_video.Count > HardLimit)
+            {
+                _free.Push(_video.Dequeue().Video);
+                Interlocked.Increment(ref _dropped);
+            }
         }
     }
 

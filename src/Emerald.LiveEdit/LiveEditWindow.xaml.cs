@@ -4973,6 +4973,7 @@ public partial class LiveEditWindow : Window
         GraphicsPanel.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
         IngestSettingsButton.Visibility = ingest ? Visibility.Visible : Visibility.Collapsed;
         ImportGraphicsButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
+        AddTextButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
 
         if (graphics) LoadGraphics();
         else if (ingest) LoadIngest();

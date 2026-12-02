@@ -16,7 +16,11 @@ using Rectangle = System.Windows.Shapes.Rectangle;
 namespace Emerald.LiveEdit;
 
 /// <summary>
-/// Graphics: PNGs (with their transparency) and animated GIFs laid over the programme.
+/// Graphics: PNGs (with their transparency), animated GIFs and text laid over the programme.
+///
+/// <b>Text</b> is typed here (Add text), not imported: its words, font, size and colour are kept on
+/// the item, the big screen draws it from them, and air is given a PNG of it drawn at exactly the
+/// size it is shown - see <see cref="TextGraphic"/>. Otherwise it is a graphic like any other.
 ///
 /// Imported on the Graphics tab into the <c>graphics</c> folder beside <c>media</c>, dragged onto
 /// the big screen - which puts one on the Graphics lane at the playhead for ten seconds, at its
@@ -97,6 +101,7 @@ public partial class LiveEditWindow
         }
 
         WatchGraphics(folder);
+        TidyTextFolder();
 
         Task.Run(() => Directory.EnumerateFiles(folder)
                 .Where(Graphics.IsImage)
@@ -115,9 +120,10 @@ public partial class LiveEditWindow
                     lock (_graphicInfo) _graphicInfo[file.Path] = file;
                 }
 
-                GraphicsHint.Text = _graphicFiles.Count == 0
+                GraphicsHint.Text = (_graphicFiles.Count == 0
                     ? "No pictures yet. Import PNG or GIF pictures, then drag one onto the big screen."
-                    : $"{_graphicFiles.Count} picture(s). Drag one onto the big screen to put it on the timeline at the playhead.";
+                    : $"{_graphicFiles.Count} picture(s). Drag one onto the big screen to put it on the timeline at the playhead.") +
+                    " Add text puts words on at the playhead.";
             }));
     }
 
@@ -368,24 +374,49 @@ public partial class LiveEditWindow
             return;
         }
 
+        Place(path, null, w, h, centre);
+    }
+
+    /// <summary>A text graphic as it first appears: words to type over, white, bold, centred on the screen.</summary>
+    private static readonly GraphicText NewText = new("Your text here");
+
+    private void AddText_Click(object sender, RoutedEventArgs e) => PlaceText(NewText, null);
+
+    /// <summary>Puts a text graphic on the Graphics lane at the playhead, the same way a dropped picture goes.</summary>
+    private void PlaceText(GraphicText text, Point? centre)
+    {
+        (int w, int h) = TextGraphic.Measure(text);
+
+        if (Place("", text, w, h, centre) is not null)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                // Ready to type over the placeholder.
+                GraphicTextBox.Focus();
+                GraphicTextBox.SelectAll();
+            });
+    }
+
+    private GraphicItem? Place(string path, GraphicText? text, int w, int h, Point? centre)
+    {
+        string name = text is null ? Path.GetFileName(path) : "the text";
         long start = Math.Clamp(_at, 0, Math.Max(0, _dayFrames - 1));
 
         if (!Editable(start))
         {
             Refuse($"NO EDIT ZONE - the playhead is where air has been or is about to be. Move it ahead of " +
-                   $"{(EditableFrom is { } from ? Stamp(from) : "air")} and drop {Path.GetFileName(path)} again.");
-            return;
+                   $"{(EditableFrom is { } from ? Stamp(from) : "air")} and put {name} on again.");
+            return null;
         }
 
         long frames = Math.Min(GraphicSeconds * (long)_rate, _dayFrames - start);
-        if (frames <= 0) return;
+        if (frames <= 0) return null;
 
         Point c = centre ?? new Point(960, 540);
 
         var item = new GraphicItem(
             Guid.NewGuid().ToString("N"), path, start, frames,
             (int)Math.Round(c.X - w / 2.0), (int)Math.Round(c.Y - h / 2.0), w, h,
-            Layer: FreeLayer(start, start + frames, null));
+            Layer: FreeLayer(start, start + frames, null), Text: text);
 
         Remember($"placing {item.Name}");
 
@@ -394,10 +425,24 @@ public partial class LiveEditWindow
 
         ActivityLog.Shared.Info(LogSource.LiveEdit,
             $"GRAPHIC  {item.Name} placed at {Stamp(start)} for {GraphicSeconds} s, {w}x{h} at {item.X},{item.Y}, lane {item.Layer + 1}.",
-            @event: "graphics.placed", correlation: item.Id, file: path);
+            @event: "graphics.placed", correlation: item.Id, file: FileOf(item));
 
         PushCues("graphic placed");
         Draw();
+
+        return item;
+    }
+
+    /// <summary>The picture file a graphic shows, for the log; null for text, which has none of its own.</summary>
+    private static string? FileOf(GraphicItem g) => g.Text is null ? g.Path : null;
+
+    /// <summary>A graphic's own size: a picture's pixels, or the text's size at its font size.</summary>
+    private (int Width, int Height) NaturalSize(GraphicItem g)
+    {
+        if (g.Text is not { } text) return RealSize(g.Path);
+
+        try { return TextGraphic.Measure(text); }
+        catch { return (g.Width, g.Height); }
     }
 
     /// <summary>The lowest lane with nothing on it between <paramref name="from"/> and <paramref name="to"/>.</summary>
@@ -477,7 +522,7 @@ public partial class LiveEditWindow
         SelectGraphic(null);
 
         ActivityLog.Shared.Info(LogSource.LiveEdit, $"GRAPHIC  {graphic.Name} at {Stamp(graphic.StartFrame)} removed.",
-                                @event: "graphics.removed", correlation: graphic.Id, file: graphic.Path);
+                                @event: "graphics.removed", correlation: graphic.Id, file: FileOf(graphic));
 
         PushCues("graphic removed");
         Draw();
@@ -774,7 +819,7 @@ public partial class LiveEditWindow
         {
             ActivityLog.Shared.Info(LogSource.LiveEdit,
                 $"GRAPHIC  {now.Name} now {Stamp(now.StartFrame)} for {new Timecode(now.Frames, _rate)}, lane {now.Layer + 1}.",
-                @event: "graphics.changed", correlation: now.Id, file: now.Path);
+                @event: "graphics.changed", correlation: now.Id, file: FileOf(now));
 
             PushCues(drag.Grip == GraphicGrip.Body ? "graphic moved" : "graphic trimmed");
         }
@@ -809,11 +854,19 @@ public partial class LiveEditWindow
             ViewerFrame.Margin = room;
         }
 
-        (int rw, int rh) = RealSize(g.Path);
+        (int rw, int rh) = NaturalSize(g);
 
         GraphicName.Text = g.Name;
-        GraphicName.ToolTip = g.Path;
-        GraphicInfo.Text = $"{Path.GetExtension(g.Path).TrimStart('.').ToUpperInvariant()}, its own size {rw} x {rh}  -  lane {g.Layer + 1}";
+        GraphicName.ToolTip = g.Text is null ? g.Path : g.Text.Text;
+        GraphicInfo.Text = g.Text is null
+            ? $"{Path.GetExtension(g.Path).TrimStart('.').ToUpperInvariant()}, its own size {rw} x {rh}  -  lane {g.Layer + 1}"
+            : $"Text, its own size {rw} x {rh}  -  lane {g.Layer + 1}";
+        GraphicRealSizeButton.Content = g.Text is null ? "Real size" : "Text size";
+        GraphicRealSizeButton.ToolTip = g.Text is null
+            ? "Back to the picture's own width and height"
+            : "Back to the text's own size at its font size";
+
+        ShowTextProps(g);
 
         SetBox(GraphicX, g.X);
         SetBox(GraphicY, g.Y);
@@ -886,11 +939,277 @@ public partial class LiveEditWindow
     {
         if (SelectedGraphic is not { } g) return;
 
-        (int w, int h) = RealSize(g.Path);
+        (int w, int h) = NaturalSize(g);
         if (w <= 0) return;
 
         if (!ChangeGraphic(g, g with { Width = w, Height = h }, $"setting {g.Name} to its own size", $"graphic-real-{g.Id}"))
             ShowGraphicProps();
+    }
+
+    // ------------------------------------------------------------------ text
+
+    /// <summary>True while the properties are being filled in from the graphic, so their change events are not edits.</summary>
+    private bool _fillingTextProps;
+
+    private bool _textPropsReady;
+
+    /// <summary>A colour drag in the picker that has changed the graphic but not yet gone to air.</summary>
+    private bool _colorUnsent;
+
+    private void ShowTextProps(GraphicItem g)
+    {
+        if (g.Text is not { } t)
+        {
+            GraphicTextProps.Visibility = Visibility.Collapsed;
+            GraphicColorPopup.IsOpen = false;
+            return;
+        }
+
+        GraphicTextProps.Visibility = Visibility.Visible;
+        _fillingTextProps = true;
+
+        try
+        {
+            if (!_textPropsReady)
+            {
+                _textPropsReady = true;
+                GraphicFont.ItemsSource = Fonts.SystemFontFamilies
+                    .Select(f => f.Source)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                GraphicColorPicker.ColorChanged += GraphicColorPicker_Changed;
+            }
+
+            if (!GraphicTextBox.IsKeyboardFocusWithin && GraphicTextBox.Text != t.Text) GraphicTextBox.Text = t.Text;
+
+            // A font not on this machine is still shown, so it is not silently changed.
+            if (GraphicFont.ItemsSource is List<string> fonts && !fonts.Contains(t.Font, StringComparer.OrdinalIgnoreCase))
+            {
+                fonts.Add(t.Font);
+                GraphicFont.Items.Refresh();
+            }
+            GraphicFont.SelectedItem = (GraphicFont.ItemsSource as List<string>)?.FirstOrDefault(f => string.Equals(f, t.Font, StringComparison.OrdinalIgnoreCase));
+
+            SetBox(GraphicFontSize, t.Size);
+            GraphicBold.IsChecked = t.Bold;
+            GraphicItalic.IsChecked = t.Italic;
+            GraphicAlign.SelectedIndex = (int)t.Align;
+
+            Color color = ColorOf(t.Color);
+            GraphicColorFill.Background = new SolidColorBrush(color);
+            if (!GraphicColorHex.IsKeyboardFocusWithin) GraphicColorHex.Text = t.Color;
+            if (!GraphicColorPicker.Dragging) GraphicColorPicker.Color = Color.FromRgb(color.R, color.G, color.B);
+
+            // Like the position: fixed once air has reached it.
+            GraphicTextProps.IsEnabled = Editable(g.StartFrame);
+            if (!GraphicTextProps.IsEnabled) GraphicColorPopup.IsOpen = false;
+        }
+        finally
+        {
+            _fillingTextProps = false;
+        }
+    }
+
+    private static Color ColorOf(string hex) =>
+        Graphics.TryParseColor(hex, out uint argb, out _)
+            ? Color.FromArgb((byte)(argb >> 24), (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb)
+            : Colors.White;
+
+    /// <summary>
+    /// A text graphic with new words or a new look. Its size follows the text: however far the
+    /// operator has stretched it from the text's own size, the new text is stretched as far.
+    /// </summary>
+    private GraphicItem Restyled(GraphicItem g, GraphicText text)
+    {
+        if (g.Text is not { } was || was == text) return g with { Text = text };
+
+        (int ow, int oh) = TextGraphic.Measure(was);
+        (int nw, int nh) = TextGraphic.Measure(text);
+
+        // Only the colour changed: the same size.
+        if ((ow, oh) == (nw, nh)) return g with { Text = text };
+
+        return g with
+        {
+            Text = text,
+            Width = Math.Max(1, (int)Math.Round(nw * (g.Width / (double)Math.Max(1, ow)))),
+            Height = Math.Max(1, (int)Math.Round(nh * (g.Height / (double)Math.Max(1, oh)))),
+        };
+    }
+
+    private void ChangeText(Func<GraphicText, GraphicText> change, string what, string key)
+    {
+        if (_fillingTextProps || SelectedGraphic is not { Text: { } t } g) return;
+
+        GraphicText next = change(t);
+        if (next == t) return;
+
+        if (!ChangeGraphic(g, Restyled(g, next), $"{what} of {g.Name}", $"{key}-{g.Id}"))
+            ShowGraphicProps();
+    }
+
+    private void GraphicText_Changed(object sender, TextChangedEventArgs e) =>
+        ChangeText(t => t with { Text = GraphicTextBox.Text.Replace("\r\n", "\n") }, "the words", "graphic-text");
+
+    private void GraphicTextStyle_Changed(object sender, RoutedEventArgs e) =>
+        ChangeText(t => t with
+        {
+            Font = GraphicFont.SelectedItem as string ?? t.Font,
+            Size = Math.Round(GraphicFontSize.Value, 1),
+            Bold = GraphicBold.IsChecked == true,
+            Italic = GraphicItalic.IsChecked == true,
+            Align = GraphicAlign.SelectedIndex is >= 0 and <= 2 ? (GraphicTextAlign)GraphicAlign.SelectedIndex : t.Align,
+        }, "the look", $"graphic-style-{(sender as FrameworkElement)?.Name}");
+
+    private void GraphicColorSwatch_Click(object sender, RoutedEventArgs e) =>
+        GraphicColorPopup.IsOpen = !GraphicColorPopup.IsOpen;
+
+    private void GraphicColorHex_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            TakeColorHex();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && SelectedGraphic is { Text: { } t })
+        {
+            GraphicColorHex.Text = t.Color;
+            Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void GraphicColorHex_LostFocus(object sender, KeyboardFocusChangedEventArgs e) => TakeColorHex();
+
+    private void TakeColorHex()
+    {
+        if (SelectedGraphic is not { Text: { } t }) return;
+
+        if (!Graphics.TryParseColor(GraphicColorHex.Text, out _, out string hex))
+        {
+            if (GraphicColorHex.Text.Trim() != t.Color)
+                Refuse($"\"{GraphicColorHex.Text.Trim()}\" is not a colour. Type it as hex: #RRGGBB, or #AARRGGBB for see-through.");
+            GraphicColorHex.Text = t.Color;
+            return;
+        }
+
+        GraphicColorHex.Text = hex;
+        ChangeText(x => x with { Color = hex }, "the colour", "graphic-color");
+    }
+
+    /// <summary>
+    /// The picker: the graphic follows it as it is dragged, and goes to air once, when the drag
+    /// ends. How see-through it is, set in hex, is kept.
+    /// </summary>
+    private void GraphicColorPicker_Changed(Color picked, bool final)
+    {
+        if (SelectedGraphic is not { Text: { } t } g) return;
+
+        byte alpha = ColorOf(t.Color).A;
+        uint argb = (uint)alpha << 24 | (uint)picked.R << 16 | (uint)picked.G << 8 | picked.B;
+        Graphics.TryParseColor(argb.ToString("X8"), out _, out string hex);
+
+        GraphicItem after = g with { Text = t with { Color = hex } };
+        bool changes = after != g;
+
+        _graphicDragging = !final;
+        bool done = ChangeGraphic(g, after, $"the colour of {g.Name}", $"graphic-color-{g.Id}", quiet: _colorUnsent);
+        _graphicDragging = false;
+
+        if (!final)
+        {
+            _colorUnsent |= done && changes;
+            return;
+        }
+
+        // The last step of the drag changed nothing more, so ChangeGraphic sent nothing: send it now.
+        if (_colorUnsent && !(done && changes)) PushCues("text colour");
+        _colorUnsent = false;
+    }
+
+    /// <summary>The text as the big screen shows it: the same drawing air's picture is made from, stretched to the graphic's size.</summary>
+    private readonly Dictionary<GraphicText, ImageSource> _textPreviews = new();
+
+    private ImageSource? TextPreview(GraphicText text)
+    {
+        if (_textPreviews.TryGetValue(text, out ImageSource? known)) return known;
+
+        try
+        {
+            if (_textPreviews.Count > 64) _textPreviews.Clear();
+
+            var image = new DrawingImage(TextGraphic.Draw(text));
+            image.Freeze();
+            return _textPreviews[text] = image;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Where a text graphic's pictures for air are kept: a folder of its own inside the graphics folder.</summary>
+    private static string TextFolder() => Path.Combine(GraphicsFolder(), "text");
+
+    private readonly Dictionary<(GraphicText, int, int), string> _textFiles = new();
+
+    /// <summary>The PNG air is given for a text graphic, made once for each look and size.</summary>
+    private string TextFile(GraphicItem g)
+    {
+        var key = (g.Text!, g.Width, g.Height);
+
+        if (_textFiles.TryGetValue(key, out string? known) && File.Exists(known)) return known;
+
+        try
+        {
+            string path = TextGraphic.FileFor(g.Text!, g.Width, g.Height, TextFolder());
+            if (_textFiles.Count > 256) _textFiles.Clear();
+            return _textFiles[key] = path;
+        }
+        catch (Exception ex)
+        {
+            ActivityLog.Shared.Write(LogSource.LiveEdit, LogLevel.Error,
+                $"GRAPHIC  {g.Name} could not be drawn for air: {ex.Message} It is left off air.",
+                @event: "graphics.missing", correlation: g.Id);
+            return "";
+        }
+    }
+
+    private bool _textFolderTidied;
+
+    /// <summary>
+    /// Clears out text pictures not used for a day and not on air now. Each is small, but every
+    /// change of words, colour or size makes one, so they would pile up.
+    /// </summary>
+    private void TidyTextFolder()
+    {
+        if (_textFolderTidied) return;
+        _textFolderTidied = true;
+
+        string folder;
+        try { folder = TextFolder(); }
+        catch { return; }
+
+        var onAir = LiveAir.Shared.Graphics.Select(s => s.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Task.Run(() =>
+        {
+            try
+            {
+                if (!Directory.Exists(folder)) return;
+
+                DateTime before = DateTime.UtcNow.AddDays(-1);
+
+                foreach (string file in Directory.EnumerateFiles(folder, "text-*.png"))
+                    if (!onAir.Contains(file) && File.GetLastWriteTimeUtc(file) < before)
+                        try { File.Delete(file); } catch { /* in use: next time */ }
+            }
+            catch
+            {
+                // Only tidying.
+            }
+        });
     }
 
     private void GraphicRemove_Click(object sender, RoutedEventArgs e)
@@ -958,9 +1277,14 @@ public partial class LiveEditWindow
             {
                 long frame = at - g.StartFrame;
                 double opacity = Graphics.Opacity(frame, g.Frames, g.FadeInFrames, g.FadeOutFrames);
+
+                if (g.Text is { } text)
+                    return (Graphic: g, Opacity: opacity, Source: TextPreview(text), Index: 0);
+
                 PreviewPicture? picture = Picture(g.Path);
                 int index = picture is null ? -1 : picture.Image.FrameAt(frame * 1000L / Math.Max(1, _rate));
-                return (Graphic: g, Opacity: opacity, Picture: picture, Index: index);
+                ImageSource? source = picture is null || index < 0 ? null : picture.Frames[Math.Min(index, picture.Frames.Length - 1)];
+                return (Graphic: g, Opacity: opacity, Source: source, Index: index);
             })
             .ToList();
 
@@ -974,13 +1298,13 @@ public partial class LiveEditWindow
 
         GraphicsLayer.Children.Clear();
 
-        foreach ((GraphicItem g, double opacity, PreviewPicture? picture, int index) in showing)
+        foreach ((GraphicItem g, double opacity, ImageSource? source, int _) in showing)
         {
-            if (picture is null || index < 0) continue;
+            if (source is null) continue;
 
             var image = new Image
             {
-                Source = picture.Frames[Math.Min(index, picture.Frames.Length - 1)],
+                Source = source,
                 Width = g.Width,
                 Height = g.Height,
                 Stretch = Stretch.Fill,
@@ -1144,7 +1468,7 @@ public partial class LiveEditWindow
         {
             ActivityLog.Shared.Info(LogSource.LiveEdit,
                 $"GRAPHIC  {now.Name} now {now.Width}x{now.Height} at {now.X},{now.Y}.",
-                @event: "graphics.changed", correlation: now.Id, file: now.Path);
+                @event: "graphics.changed", correlation: now.Id, file: FileOf(now));
 
             PushCues("graphic placed on the screen");
         }
@@ -1177,6 +1501,8 @@ public partial class LiveEditWindow
 
         foreach (GraphicItem g in _graphicItems)
         {
+            // Text goes to air as a picture of itself, drawn at exactly the size it is shown.
+            string path = g.Text is null ? g.Path : TextFile(g);
             string? cue = null;
             long from = 0, last = 0, offset = 0;
             double step = rate;
@@ -1186,7 +1512,7 @@ public partial class LiveEditWindow
             {
                 if (!open) return;
 
-                spans.Add(new GraphicSpan(g.Id, g.Path, g.Layer, cue, from, last + Math.Max(1, (long)Math.Ceiling(step)), step,
+                spans.Add(new GraphicSpan(g.Id, path, g.Layer, cue, from, last + Math.Max(1, (long)Math.Ceiling(step)), step,
                     offset, ToRecording(g.Frames), ToRecording(g.FadeInFrames), ToRecording(g.FadeOutFrames),
                     g.X, g.Y, g.Width, g.Height));
                 open = false;

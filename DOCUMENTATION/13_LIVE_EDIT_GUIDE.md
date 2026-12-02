@@ -188,6 +188,14 @@ Graphics are PNG pictures, with their transparency, and animated GIFs laid over 
 
 The big screen shows the graphics under the playhead as air will show them, fades and GIF animation included.
 
+**Text.** Press **Add text** on the Graphics tab. A text graphic goes on the lane at the playhead for 10 seconds, centred on the screen, with "Your text here" selected so you can type over it. It moves, trims, sizes and fades exactly like a picture. Its properties add:
+- **Text:** the words. Enter starts a new line.
+- **Font, Size, B, I:** any font installed on the machine, its size in programme pixels, bold and italic.
+- **Lines:** to the left, centred or to the right, for text of more than one line.
+- **Colour:** click the swatch for a picker (drag in the square for shade, along the bar for hue, or click a common colour), or type hex in the box and press Enter: `#RRGGBB`, `#RGB`, or `#AARRGGBB` for see-through text.
+
+Changing the words, font or size keeps the graphic stretched as much as before; **Text size** sets it back to the text's own size. Text is sharp at any size, because air is given it drawn at exactly the size it is shown.
+
 **On air.** A graphic goes to air with the timeline, through Go Live or the playback deck's tidal lock, when the on-air marker reaches it. It goes out on SDI and on the IP stream alike. It stays on the pictures it was laid over: over an ingest item it follows that item's media, and an insert or a deleted scene before it does not shift it off them.
 
 **The no edit zone applies.** Once air has reached a graphic's start, it cannot be moved, resized, faded differently at the start, or removed. Its end can still be dragged later, as long as the end is ahead of the zone. A file that is missing when air reaches it is left off and logged (`graphics.missing`); air carries on.
@@ -453,10 +461,11 @@ These work in the go-to box. The Place and Bookmarks boxes use the same rules, b
 |---|---|
 | Board | Boards that have a TX port |
 | TX ports | Tick the ports to send on. A port another transmission holds is greyed out, with its user named. |
+| IP stream only (no SDI) | Go live without the card: air is paced by the computer's clock and goes out as the IP stream alone. Ticking it unticks every port; unticking the last port ticks it. The IP stream is then ticked and cannot be unticked. With no board, it is ticked and is the only choice. |
 | Delay | No delay, 30 s, 1, 2, 5 or 10 min, **from first segment**, or **when first segment is ready**. The last two settle the delay from how much is recorded when the deck hands over. |
 | Insert room | How much the delay may grow from inserts: none to 30 min. Nothing is taken for it until an insert is placed; each second of insert then takes about 16 MB of memory for the rest of the show. The delay readout's tooltip shows the room left and the memory in use. |
 | Summary | The delay, the most it can grow to, about how much disk the buffer needs, and the ports |
-| **Cancel** / **Go Live** | Go Live needs a board and at least one port, and saves these choices for next time |
+| **Cancel** / **Go Live** | Go Live needs a board and at least one port, or IP only and an address under Send to. It saves these choices for next time; the ports are remembered through IP only. |
 
 ### Place ingest media dialog
 
@@ -551,7 +560,7 @@ The lower list is Live Edit's part of the application log. **Clear** empties thi
 | `Click the audio lane to pick up a piece of sound first` | Click the AUDIO lane, then adjust. |
 | `The marked range runs into an ingest item or a scene cut.` | Delete the scene on either side of the item. |
 | `Cannot go live: ffmpeg was not found` | Install ffmpeg or set its path. See [Installation](09_INSTALLATION_AND_DEPLOYMENT.md). |
-| `No board with a TX port was found.` | Check the card and its driver. |
+| `No board with a TX port was found. Air can go out as the IP stream only.` | Check the card and its driver, or go live IP only. |
 | `... no preview copy beside it` | Export the range again. |
 
 ## Known issues

@@ -71,6 +71,8 @@ Measured with ffmpeg sending SRT in place of OBS:
 - Every air output is opened by `AirOutputs.Open`: the straight delay (`DelayTransmitter`), Live Edit's air (`LiveAirTransmitter`) and the playback deck (`PlayoutService`). It wraps the card's output in `WebStreamTap`.
   - The tap sends each frame to the card first, then offers the same frame to `WebStream`, which copies it and returns.
   - A full store lets a web frame go. Air is never slowed.
+  - **The store is bounded even when nothing takes from it.** `FrameRegulator` lets the oldest frame go at the push once it holds twice its queue, not only at the pull. Before 2 December only the pull trimmed it, so an encoder that stopped taking frames left every air frame in memory, about 100 MB a second: an ffmpeg stuck connecting to a server that took the connection and never answered did exactly that for 2 min 45 s, 12 GB, until memory ran out.
+  - **A stuck encoder is started again.** `WebStream` ends an ffmpeg that has taken no frame for 10 s and starts another (`webstream.down`, said once). The same store is reused, so the restarts cost nothing. Measured against a server that never answers: 2 minutes, a restart every 13 s, memory flat at 70 MB.
   - Only one output feeds the stream at a time.
 - `WebStream` runs one encoder for the whole run of air, on its own `FrameClock`. Through a change of output, it shows the last picture for half a second, then black. Viewers keep one unbroken stream.
 - `WebStreamCommand`:
@@ -83,6 +85,11 @@ Measured with ffmpeg sending SRT in place of OBS:
   - RTSP to MediaMTX by default; SRT or RTMP by the address's scheme.
   - If MediaMTX or the encoder stops, it starts again every 3 s (`webstream.down`).
 - `airWithoutCard`: no SDI board. `SoftClockOutput` paces air by the computer's clock, and air is the IP stream alone. Not tried on a machine without a card.
+- **IP only.** Go Live and tidal lock can go out with no TX port chosen. `AirOutputs.Open` then opens `SoftClockOutput` for that transmission, whatever `airWithoutCard` says, and no card port is held. The IP stream is the only way air goes out, so:
+  - choosing IP only (or unticking the last port) switches the IP stream on, and it cannot be switched off while IP only is chosen or on air (Go Live dialog, playback deck);
+  - `LiveAirTransmitter` refuses to start with no port and the IP stream off;
+  - with a port chosen, the IP stream stays optional, as before.
+  - A machine with no board with a TX port is IP only, with nothing else to choose.
 - Viewers see the same frames and the same edits as air, arriving later: WebRTC under a second, low-latency HLS 1-3 s. Nothing over IP arrives at the same moment as SDI.
 
 Measured, sent as UDP MPEG-TS, no card:
@@ -163,11 +170,16 @@ flowchart TD
 5. **Format** (`:277`, table at `:1098`). Unknown standards are assumed to be 1920x1080.
 6. **Raster check** (`:284`). DNxHD accepts 1920x1080, 1440x1080 and 1280x720, so PAL and NTSC are refused.
 7. **`FormatDetected`** (`:295`), before any frame.
-8. **Properties** (`:298`). YUV422_8, slaved transfer, queue depth 4, 2000 ms IO timeout.
+8. **Properties** (`:298`). YUV422_8, slaved transfer, queue depth 4, 200 ms IO timeout (short, so a lost signal is noticed quickly).
 9. **Audio pairs** (`:321`). `DetectPairs` reads slots for a full 2 seconds and discards them. The count fixes the encoder's channel layout.
 10. **Encoder** (`:345`).
 11. **Slot loop** (`:392`):
-    - Lock a slot. On failure, count it and `continue`. If no frame has arrived more than 3 seconds after the loop began, `Fail` is called once ("no slots arriving"). This sets `LastError`, so the recording reports as failed even if frames arrive later. After the first frame, lock failures are silent.
+    - Lock a slot. On failure, count it and `continue`. If no frame has arrived more than 3 seconds after the loop began, `Fail` is called once ("no slots arriving"). This sets `LastError`, so the recording reports as failed even if frames arrive later.
+    - **A signal lost mid-recording records black.** `SdiInput` (`src/Emerald.Video/CaptureInput.cs`) treats 600 ms with no frame, after the first, as a lost signal (`capture.signallost`). It stops the stream and hands out black frames with no sound, so the encoder, the delay line and Live Edit go on getting a frame every frame time:
+      - The frames already missed before the loss was certain (about 15 at 25 fps) are made up first, one between each tick, so the recording stays as long as the time it has run (`SignalGap`).
+      - Black then goes on at the frame rate on a `FrameClock`.
+      - Once a second the standard is read again, as the preview does. When it is the recording's own, the stream is started again and the wire's frames take over (`capture.signalback`). A source that comes back in another format stays black, said once (`capture.signalother`): one recording has one format.
+      - Measured on TX1 looped into RX1, a 5 s cut in a 20 s recording: 500 frames, 140 of them black and silent, none dropped, picture on both sides, both files 500 frames long.
     - Copy the video into a new array (`:471`), and call `encoder.OfferVideo`. A refusal is a dropped frame.
     - Convert a preview if due, and raise `PreviewFrame`.
     - If the pipe is attached or anything subscribes to `Frame` or `Audio`: read and interleave audio, raise `Audio` with the reader, then substitute silence if the slot was empty. `OfferAudio` runs only once ffmpeg has attached the pipe. Slots before that are paid back later, up to 3 a slot, by repeating the current chunk.
@@ -519,7 +531,11 @@ The transmitters use no software timer. `PushFrame` blocks until the card frees 
 
 ### Graphics on air
 
-Live Edit's Graphics lane (PNG and GIF) is laid over air by `src/Emerald.Video/GraphicsCompositor.cs`.
+Live Edit's Graphics lane (PNG, GIF and text) is laid over air by `src/Emerald.Video/GraphicsCompositor.cs`.
+
+**Text reaches air as a PNG.** A text graphic keeps its words and look on the item (`GraphicText`). `TextGraphic` (`src/Emerald.Video/TextGraphic.cs`) draws it with WPF. Live Edit's big screen shows that drawing stretched to the graphic's size. For air, Live Edit draws it into a PNG at exactly the graphic's width and height, so it is never a small picture stretched. The PNG goes in `graphics/text/` and the span carries that path like any picture's.
+- **Why a file, not text in the compositor:** WPF draws text only on an STA thread, and the compositor prepares pictures on background tasks. Live Edit's UI thread is STA.
+- **Never rewritten while air may read it.** The file is named after a hash of everything drawn (words, font, size, style, colour, alignment, width, height), so a change makes a new file and the same look reuses the old one. Files are made only when the EDL is sent. Live Edit deletes ones unused for a day, and never one on air now.
 
 **How it reaches the transmitter:**
 - Live Edit sends graphics with the EDL as `GraphicSpan`s (`src/Emerald.Core/Graphics.cs`), as it sends levels. `LiveAir.Submit` swaps them whole, and the transmitter reads `LiveAir.Graphics` every frame.
@@ -608,9 +624,10 @@ At 1080p25:
 | RX open | Lease, handle, no signal, raster | `Fail` and return |
 | Slot lock | Timeout | Retry until stopped. Before the first frame and after 3 s, one `Fail`, which marks the result failed. After the first frame, silent. |
 | Encoder slow | Queue full | Frame and its audio dropped, logged, recording continues |
-| Encoder stalled | No frame taken for 10 s, process still alive (for example a full disk) | `EncoderWatch` raises one error with ffmpeg's last message. The recording is not stopped, so the delay line and anything on air carry on. Said again when frames are taken. |
+| Encoder stalled | No frame taken for 10 s, process still alive (for example a full disk, or memory run out) | `EncoderWatch` raises one error with ffmpeg's last message (`capture.encoderstalled`), and the encoder is **replaced** (below). The recording is not stopped, so the delay line and anything on air carry on. |
 | Disk low | Under 10 GB free, checked every 30 s on both recording drives; the one with less room is reported | One warning, repeated only if the space returns and goes again |
-| Encoder dead | Process exit | Detected within about a second of frames, recording stops, no restart |
+| Encoder dead | Process exit | Detected within about a second (`capture.encoderstopped`), and the encoder is **replaced** (below). A recording into one file (the EDL's, an ingest's) still stops, as before. |
+| Encoder replaced | After either of the two above | `EncoderRecovery`: a new encoder is started off the slot loop into a folder of its own, named for a whole second about 3 s ahead, and takes over on exactly that frame (`capture.encoderreplacing`, `capture.encoderreplaced`), as midnight's does. So Live Edit places its files to the frame. Frames between the fault and the takeover are in no file; the log names them. Not ready in time: given up and the next given twice as long (up to 24 s). Could not start: tried again 10 s later. Not within 15 s of midnight, whose own new encoder does it. The shell moves its segment watch to the new folder (`capture.newencoder`). The broken encoder's open segment is lost if it cannot finish its file. Measured on TX1 looped into RX1, a 60 s recording: encoder killed at 8 s, new one recording from 12 s; that one frozen at 30 s, new one from 44 s; 1500 frames, no error, the last folder exactly 400 frames. |
 | Midnight encoder | Open fails | Stays in old folder, tries again next midnight |
 | Ring create | No space or IO | `DelayLineException`, lock fails, recording continues |
 | Ring write | Exception | `Fault` set, ring seals, recording continues |
