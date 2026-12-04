@@ -32,6 +32,9 @@ namespace Emerald.LiveEdit;
 /// over each frame as air reaches it - see <see cref="GraphicsCompositor"/>. The big screen shows
 /// it the same way, from the same rules in <see cref="Graphics"/>.
 ///
+/// <b>XML items</b> are on a lane of their own and show the XML hot folder's text, live - see
+/// LiveEditWindow.Xml.cs. They move and trim like any graphic; their place and look are the XML tab's.
+///
 /// <b>Air first.</b> As with every edit here, nothing air has reached or is about to can change:
 /// a graphic air has reached cannot be moved, resized or have its start trimmed. Its end can still
 /// be made longer - the frames already shown are the same either way - as long as that end is
@@ -449,7 +452,7 @@ public partial class LiveEditWindow
     private int FreeLayer(long from, long to, string? except)
     {
         for (int layer = 0; ; layer++)
-            if (!_graphicItems.Any(g => g.Id != except && g.Layer == layer && g.StartFrame < to && g.EndFrame > from))
+            if (!_graphicItems.Any(g => !g.Xml && g.Id != except && g.Layer == layer && g.StartFrame < to && g.EndFrame > from))
                 return layer;
     }
 
@@ -545,8 +548,11 @@ public partial class LiveEditWindow
 
         if (SelectedGraphic is { } g)
         {
-            LayerText.Text = $"GRAPHIC  {g.Name}  {g.Width}x{g.Height} at {g.X},{g.Y}  {Stamp(g.StartFrame)} for " +
-                             $"{new Timecode(g.Frames, _rate)}   drag to move, an edge to trim   Del removes";
+            LayerText.Text = g.Xml
+                ? $"XML TEXT  {Stamp(g.StartFrame)} for {new Timecode(g.Frames, _rate)}   drag to move, an edge to trim   " +
+                  "place and look on the XML FEED tab   Del removes"
+                : $"GRAPHIC  {g.Name}  {g.Width}x{g.Height} at {g.X},{g.Y}  {Stamp(g.StartFrame)} for " +
+                  $"{new Timecode(g.Frames, _rate)}   drag to move, an edge to trim   Del removes";
             LayerText.Foreground = Brush("Accent");
         }
     }
@@ -555,24 +561,34 @@ public partial class LiveEditWindow
 
     private static readonly Brush GraphicFill = Frozen(new SolidColorBrush(Color.FromArgb(0x70, 0x8B, 0x5C, 0xF6)));
     private static readonly Brush GraphicFade = Frozen(new SolidColorBrush(Color.FromArgb(0x60, 0x00, 0x00, 0x00)));
+    private static readonly Brush XmlFill = Frozen(new SolidColorBrush(Color.FromArgb(0x70, 0x14, 0xB8, 0xA6)));
 
-    private int GraphicLanes => _graphicItems.Count == 0 ? 0 : _graphicItems.Max(g => g.Layer) + 1;
+    /// <summary>The sub-lanes the pictures and text use. XML items are on their own lane, not counted.</summary>
+    private int GraphicLanes => _graphicItems.Any(g => !g.Xml) ? _graphicItems.Where(g => !g.Xml).Max(g => g.Layer) + 1 : 0;
 
     private void ShowGraphicsLane()
     {
-        GridLength want = _graphicItems.Count == 0
+        GridLength want = GraphicLanes == 0
             ? new GridLength(0)
             : new GridLength(Math.Min(4, GraphicLanes) * GraphicLaneHeight + 4);
 
         if (GraphicsRow.Height != want) GraphicsRow.Height = want;
+
+        GridLength xml = _graphicItems.Any(g => g.Xml) ? new GridLength(GraphicLaneHeight + 4) : new GridLength(0);
+
+        if (XmlRow.Height != xml) XmlRow.Height = xml;
     }
 
     private double LaneTop(int layer) => (GraphicLanes - 1 - layer) * GraphicLaneHeight + 2;
 
-    /// <summary>The graphics lane: each graphic a block on its layer's lane, the top layer on top, its fades as ramps.</summary>
+    /// <summary>
+    /// The graphics lane: each graphic a block on its layer's lane, the top layer on top, its fades
+    /// as ramps. XML items the same, on the XML lane under it.
+    /// </summary>
     private void DrawGraphics(double width, long start, long span)
     {
         GraphicsCanvas.Children.Clear();
+        XmlCanvas.Children.Clear();
         ShowGraphicsLane();
 
         if (width <= 1 || span <= 0 || _graphicItems.Count == 0) return;
@@ -583,10 +599,11 @@ public partial class LiveEditWindow
         {
             if (g.EndFrame < start || g.StartFrame > start + span) continue;
 
+            Canvas lane = g.Xml ? XmlCanvas : GraphicsCanvas;
             double x0 = (g.StartFrame - start) / (double)span * width;
             double x1 = (g.EndFrame - start) / (double)span * width;
             double from = Math.Max(-2, x0), to = Math.Min(width + 2, x1);
-            double top = LaneTop(g.Layer), h = GraphicLaneHeight - 3;
+            double top = g.Xml ? 2 : LaneTop(g.Layer), h = GraphicLaneHeight - 3;
             bool chosen = g.Id == _selectedGraphicId;
 
             var block = new Rectangle
@@ -595,14 +612,14 @@ public partial class LiveEditWindow
                 Height = h,
                 RadiusX = 3,
                 RadiusY = 3,
-                Fill = GraphicFill,
+                Fill = g.Xml ? XmlFill : GraphicFill,
                 Stroke = Brush(chosen ? "Tc" : "Accent"),
                 StrokeThickness = chosen ? 2 : 1,
                 IsHitTestVisible = false,
             };
             Canvas.SetLeft(block, from);
             Canvas.SetTop(block, top);
-            GraphicsCanvas.Children.Add(block);
+            lane.Children.Add(block);
 
             // What air has already shown of it: orange, as the recording is.
             if (air is { } a && a > g.StartFrame)
@@ -614,19 +631,19 @@ public partial class LiveEditWindow
                     var aired = new Rectangle { Width = airX - from, Height = h, Fill = AiredFill, Opacity = 0.8, IsHitTestVisible = false };
                     Canvas.SetLeft(aired, from);
                     Canvas.SetTop(aired, top);
-                    GraphicsCanvas.Children.Add(aired);
+                    lane.Children.Add(aired);
                 }
             }
 
             // The fades, as ramps: dark where it is still faint.
-            AddRamp(x0, x0 + g.FadeInFrames / (double)span * width, top, h, rising: true);
-            AddRamp(x1 - g.FadeOutFrames / (double)span * width, x1, top, h, rising: false);
+            AddRamp(lane, x0, x0 + g.FadeInFrames / (double)span * width, top, h, rising: true);
+            AddRamp(lane, x1 - g.FadeOutFrames / (double)span * width, x1, top, h, rising: false);
 
             if (to - from > 30)
             {
                 var name = new TextBlock
                 {
-                    Text = g.Name,
+                    Text = g.Xml ? $"XML  {XmlLabel()}" : g.Name,
                     Foreground = Brush("Text"),
                     FontSize = 9.5,
                     FontFamily = Mono,
@@ -636,17 +653,20 @@ public partial class LiveEditWindow
                 };
                 Canvas.SetLeft(name, Math.Max(from, 0) + 5);
                 Canvas.SetTop(name, top + 3);
-                GraphicsCanvas.Children.Add(name);
+                lane.Children.Add(name);
             }
         }
 
-        var label = new TextBlock { Text = "GRAPHICS", Foreground = Brush("Accent"), FontFamily = Mono, FontSize = 9.5, IsHitTestVisible = false, Opacity = 0.7 };
-        Canvas.SetLeft(label, 4);
-        Canvas.SetTop(label, Math.Max(0, GraphicsCanvas.ActualHeight - 14));
-        GraphicsCanvas.Children.Add(label);
+        foreach ((Canvas lane, string text) in new[] { (GraphicsCanvas, "GRAPHICS"), (XmlCanvas, "XML") })
+        {
+            var label = new TextBlock { Text = text, Foreground = Brush("Accent"), FontFamily = Mono, FontSize = 9.5, IsHitTestVisible = false, Opacity = 0.7 };
+            Canvas.SetLeft(label, 4);
+            Canvas.SetTop(label, Math.Max(0, lane.ActualHeight - 14));
+            lane.Children.Add(label);
+        }
     }
 
-    private void AddRamp(double from, double to, double top, double h, bool rising)
+    private static void AddRamp(Canvas lane, double from, double to, double top, double h, bool rising)
     {
         if (to - from < 1) return;
 
@@ -659,22 +679,23 @@ public partial class LiveEditWindow
                 : [new Point(from, top), new Point(to, top), new Point(to, top + h)],
         };
 
-        GraphicsCanvas.Children.Add(ramp);
+        lane.Children.Add(ramp);
     }
 
     private enum GraphicGrip { Body, Start, End }
 
-    /// <summary>The graphic under a point of the lane, and which part of it.</summary>
-    private (GraphicItem Graphic, GraphicGrip Grip)? GraphicUnder(Point p)
+    /// <summary>The graphic under a point of a lane - the graphics lane or the XML lane - and which part of it.</summary>
+    private (GraphicItem Graphic, GraphicGrip Grip)? GraphicUnder(Point p, Canvas lane)
     {
         double width = TrackCanvas.ActualWidth;
         if (width <= 1 || _graphicItems.Count == 0) return null;
 
         long start = ViewStart, span = ViewSpan;
+        bool xml = ReferenceEquals(lane, XmlCanvas);
 
-        foreach (GraphicItem g in _graphicItems.OrderByDescending(g => g.Layer))
+        foreach (GraphicItem g in _graphicItems.Where(g => g.Xml == xml).OrderByDescending(g => g.Layer))
         {
-            double top = LaneTop(g.Layer);
+            double top = xml ? 2 : LaneTop(g.Layer);
             if (p.Y < top || p.Y > top + GraphicLaneHeight) continue;
 
             double x0 = (g.StartFrame - start) / (double)span * width;
@@ -694,6 +715,7 @@ public partial class LiveEditWindow
     }
 
     private (GraphicItem Original, GraphicGrip Grip, long DownFrame, string Key)? _laneDrag;
+    private Canvas? _laneCanvas;
     private bool _laneDragMoved;
     private int _dragSerial;
 
@@ -702,9 +724,10 @@ public partial class LiveEditWindow
 
     private void Graphics_Down(object sender, MouseButtonEventArgs e)
     {
-        Point p = e.GetPosition(GraphicsCanvas);
+        Canvas lane = sender as Canvas ?? GraphicsCanvas;
+        Point p = e.GetPosition(lane);
 
-        if (GraphicUnder(p) is not { } hit)
+        if (GraphicUnder(p, lane) is not { } hit)
         {
             // Empty lane: seek, as the other lanes do, and let go of a selected graphic.
             SelectGraphic(null);
@@ -725,7 +748,8 @@ public partial class LiveEditWindow
 
         _laneDrag = (hit.Graphic, hit.Grip, LaneFrameAt(p.X), $"graphic-lane-{hit.Graphic.Id}-{++_dragSerial}");
         _laneDragMoved = false;
-        GraphicsCanvas.CaptureMouse();
+        _laneCanvas = lane;
+        lane.CaptureMouse();
 
         Draw();
         e.Handled = true;
@@ -735,17 +759,18 @@ public partial class LiveEditWindow
     {
         if (_panning) { Pan_Move(sender, e); return; }
 
-        Point p = e.GetPosition(GraphicsCanvas);
+        Canvas lane = _laneDrag is not null && _laneCanvas is { } held ? held : sender as Canvas ?? GraphicsCanvas;
+        Point p = e.GetPosition(lane);
 
         if (_laneDrag is not { } drag)
         {
-            Cursor? want = GraphicUnder(p) switch
+            Cursor? want = GraphicUnder(p, lane) switch
             {
                 { Grip: GraphicGrip.Body } => Cursors.SizeAll,
                 { } => Cursors.SizeWE,
                 null => null,
             };
-            if (!ReferenceEquals(GraphicsCanvas.Cursor, want)) GraphicsCanvas.Cursor = want;
+            if (!ReferenceEquals(lane.Cursor, want)) lane.Cursor = want;
             return;
         }
 
@@ -763,8 +788,15 @@ public partial class LiveEditWindow
 
         if (SelectedGraphic is not { } now || after == now) return;
 
+        // XML items share one lane and one text: never two at once, so it stops at the next one.
+        if (o.Xml)
+        {
+            if (_graphicItems.Any(g => g.Xml && g.Id != o.Id && g.StartFrame < after.EndFrame && g.EndFrame > after.StartFrame))
+                return;
+        }
+
         // Moved or stretched over another graphic on its lane: onto the first lane free for it.
-        if (_graphicItems.Any(g => g.Id != o.Id && g.Layer == after.Layer && g.StartFrame < after.EndFrame && g.EndFrame > after.StartFrame))
+        else if (_graphicItems.Any(g => !g.Xml && g.Id != o.Id && g.Layer == after.Layer && g.StartFrame < after.EndFrame && g.EndFrame > after.StartFrame))
             after = after with { Layer = FreeLayer(after.StartFrame, after.EndFrame, o.Id) };
 
         if (!_laneDragMoved) Freeze(true, "dragging a graphic");
@@ -810,8 +842,11 @@ public partial class LiveEditWindow
 
         _laneDrag = null;
         _graphicDragging = false;
-        GraphicsCanvas.ReleaseMouseCapture();
-        GraphicsCanvas.Cursor = null;
+
+        Canvas lane = _laneCanvas ?? GraphicsCanvas;
+        _laneCanvas = null;
+        lane.ReleaseMouseCapture();
+        lane.Cursor = null;
 
         if (!_laneDragMoved) return;
 
@@ -854,6 +889,38 @@ public partial class LiveEditWindow
             ViewerFrame.Margin = room;
         }
 
+        // An XML item: when it shows is its own; where and how are the XML tab's.
+        GraphicPlaceProps.Visibility = g.Xml ? Visibility.Collapsed : Visibility.Visible;
+
+        if (g.Xml)
+        {
+            GraphicName.Text = g.Name;
+            GraphicName.ToolTip = _xmlText ?? "Nothing read from the hot folder yet";
+            GraphicInfo.Text = $"Shows whatever {_settings.XmlFileName} says at the time. Its place, font and colour are on the XML FEED tab.";
+            ShowTextProps(g);
+        }
+        else
+        {
+            ShowPictureInfo(g);
+        }
+
+        SetBox(GraphicFadeIn, g.FadeInFrames / (double)_rate);
+        SetBox(GraphicFadeOut, g.FadeOutFrames / (double)_rate);
+
+        bool aired = !Editable(g.StartFrame);
+
+        GraphicX.IsEnabled = GraphicY.IsEnabled = GraphicW.IsEnabled = GraphicH.IsEnabled = GraphicFadeIn.IsEnabled = !aired;
+        GraphicFadeOut.IsEnabled = Editable(g.EndFrame - g.FadeOutFrames);
+
+        GraphicTiming.Text =
+            $"Starts {Stamp(g.StartFrame)}\nLength {new Timecode(g.Frames, _rate)}\nEnds   {Stamp(g.EndFrame)}" +
+            (aired ? "\n\nON AIR - only its end can be made longer." : "");
+        GraphicTiming.Foreground = Brush(aired ? "Warn" : "Text");
+    }
+
+    /// <summary>A picture's or a text's name, own size, place and size in the properties.</summary>
+    private void ShowPictureInfo(GraphicItem g)
+    {
         (int rw, int rh) = NaturalSize(g);
 
         GraphicName.Text = g.Name;
@@ -872,18 +939,6 @@ public partial class LiveEditWindow
         SetBox(GraphicY, g.Y);
         SetBox(GraphicW, g.Width);
         SetBox(GraphicH, g.Height);
-        SetBox(GraphicFadeIn, g.FadeInFrames / (double)_rate);
-        SetBox(GraphicFadeOut, g.FadeOutFrames / (double)_rate);
-
-        bool aired = !Editable(g.StartFrame);
-
-        GraphicX.IsEnabled = GraphicY.IsEnabled = GraphicW.IsEnabled = GraphicH.IsEnabled = GraphicFadeIn.IsEnabled = !aired;
-        GraphicFadeOut.IsEnabled = Editable(g.EndFrame - g.FadeOutFrames);
-
-        GraphicTiming.Text =
-            $"Starts {Stamp(g.StartFrame)}\nLength {new Timecode(g.Frames, _rate)}\nEnds   {Stamp(g.EndFrame)}" +
-            (aired ? "\n\nON AIR - only its end can be made longer." : "");
-        GraphicTiming.Foreground = Brush(aired ? "Warn" : "Text");
     }
 
     private static void SetBox(ScrubBox box, double value)
@@ -894,10 +949,11 @@ public partial class LiveEditWindow
 
     private GraphicItem? FromProps(GraphicItem g) => g with
     {
-        X = (int)Math.Round(GraphicX.Value),
-        Y = (int)Math.Round(GraphicY.Value),
-        Width = Math.Max(1, (int)Math.Round(GraphicW.Value)),
-        Height = Math.Max(1, (int)Math.Round(GraphicH.Value)),
+        // An XML item's place is the XML tab's: the boxes, hidden for it, still hold another's.
+        X = g.Xml ? g.X : (int)Math.Round(GraphicX.Value),
+        Y = g.Xml ? g.Y : (int)Math.Round(GraphicY.Value),
+        Width = g.Xml ? g.Width : Math.Max(1, (int)Math.Round(GraphicW.Value)),
+        Height = g.Xml ? g.Height : Math.Max(1, (int)Math.Round(GraphicH.Value)),
         FadeInFrames = (long)Math.Round(GraphicFadeIn.Value * _rate),
         FadeOutFrames = (long)Math.Round(GraphicFadeOut.Value * _rate),
     };
@@ -1192,6 +1248,7 @@ public partial class LiveEditWindow
         catch { return; }
 
         var onAir = LiveAir.Shared.Graphics.Select(s => s.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (LiveXml.Picture is { } xml) onAir.Add(xml.Path);
 
         Task.Run(() =>
         {
@@ -1278,6 +1335,14 @@ public partial class LiveEditWindow
                 long frame = at - g.StartFrame;
                 double opacity = Graphics.Opacity(frame, g.Frames, g.FadeInFrames, g.FadeOutFrames);
 
+                // The XML text as it was when the picture here was recorded, where the XML tab puts it.
+                if (g.Xml)
+                {
+                    string? words = XmlTextAt(at);
+                    return (Graphic: XmlPlaced(g, words), Opacity: opacity, Source: XmlSource(words),
+                            Index: _xmlVersion * 31 + (words?.GetHashCode() ?? 0));
+                }
+
                 if (g.Text is { } text)
                     return (Graphic: g, Opacity: opacity, Source: TextPreview(text), Index: 0);
 
@@ -1289,9 +1354,13 @@ public partial class LiveEditWindow
             .ToList();
 
         // The selected one is outlined even outside its time, faintly, so it can be placed.
-        GraphicItem? selected = SelectedGraphic;
+        GraphicItem? selected = SelectedGraphic is { Xml: true } x ? XmlPlaced(x, XmlTextAt(at)) : SelectedGraphic;
 
-        string key = string.Join("|", showing.Select(s => $"{s.Graphic}{s.Index}{Math.Round(s.Opacity, 2)}")) + $"#{selected}";
+        // On the XML FEED tab with no XML item under the playhead: the text where it will go, to place it.
+        bool guide = _showingXml && !showing.Any(s => s.Graphic.Xml);
+
+        string key = string.Join("|", showing.Select(s => $"{s.Graphic}{s.Index}{Math.Round(s.Opacity, 2)}")) +
+                     $"#{selected}#{(guide ? $"guide{_xmlVersion}" : "")}";
 
         if (!force && key == _previewShown) return;
         _previewShown = key;
@@ -1321,10 +1390,15 @@ public partial class LiveEditWindow
             GraphicsLayer.Children.Add(image);
         }
 
+        if (guide) AddXmlGuide();
+
         if (selected is not null) AddHandles(selected, inTime: showing.Any(s => s.Graphic.Id == selected.Id));
     }
 
-    /// <summary>The selected graphic's outline and its four corners, for sizing on the screen.</summary>
+    /// <summary>
+    /// The selected graphic's outline and its four corners, for sizing on the screen. An XML item
+    /// has no corners: its size is its text's, at the XML tab's font size.
+    /// </summary>
     private void AddHandles(GraphicItem g, bool inTime)
     {
         double scale = GraphicsView.ActualWidth > 0 ? 1920 / GraphicsView.ActualWidth : 2;
@@ -1343,6 +1417,8 @@ public partial class LiveEditWindow
         Canvas.SetLeft(outline, g.X);
         Canvas.SetTop(outline, g.Y);
         GraphicsLayer.Children.Add(outline);
+
+        if (g.Xml) return;
 
         for (int corner = 0; corner < 4; corner++)
         {
@@ -1372,11 +1448,20 @@ public partial class LiveEditWindow
 
     private void ScreenGraphic_Down(object sender, MouseButtonEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is not string id || _graphicItems.FirstOrDefault(g => g.Id == id) is not { } g) return;
+        if ((sender as FrameworkElement)?.Tag is not string id) return;
+
+        // The XML text shown to be placed, on the XML FEED tab: moves the text, no item.
+        if (id == XmlGuideTag)
+        {
+            StartScreenDrag(XmlPlaced(XmlGuideItem), -1, e);
+            return;
+        }
+
+        if (_graphicItems.FirstOrDefault(g => g.Id == id) is not { } g) return;
 
         SelectGraphic(id);
         Draw();
-        StartScreenDrag(g, -1, e);
+        StartScreenDrag(g.Xml ? XmlPlaced(g) : g, -1, e);
     }
 
     private void ScreenHandle_Down(object sender, MouseButtonEventArgs e)
@@ -1403,13 +1488,24 @@ public partial class LiveEditWindow
 
     private void ScreenDrag_Move(object sender, MouseEventArgs e)
     {
-        if (_screenDrag is not { } drag || SelectedGraphic is not { } now) return;
+        if (_screenDrag is not { } drag) return;
 
         if (e.LeftButton != MouseButtonState.Pressed) { EndScreenDrag(); return; }
 
         Point p = e.GetPosition(GraphicsLayer);
         int dx = (int)Math.Round(p.X - drag.From.X), dy = (int)Math.Round(p.Y - drag.From.Y);
         GraphicItem o = drag.Original;
+
+        // The XML text: the XML tab's place moves, live, for every XML item.
+        if (o.Xml)
+        {
+            MoveXml(o.X + dx, o.Y + dy);
+            e.Handled = true;
+            return;
+        }
+
+        if (SelectedGraphic is not { } now) return;
+
         GraphicItem after;
 
         if (drag.Corner < 0)
@@ -1464,6 +1560,13 @@ public partial class LiveEditWindow
         GraphicsLayer.LostMouseCapture -= ScreenDrag_Lost;
         GraphicsLayer.ReleaseMouseCapture();
 
+        if (drag.Original.Xml)
+        {
+            XmlMoved(drag.Original.X, drag.Original.Y);
+            SelectGraphic(_selectedGraphicId);
+            return;
+        }
+
         if (SelectedGraphic is { } now && now != drag.Original)
         {
             ActivityLog.Shared.Info(LogSource.LiveEdit,
@@ -1501,8 +1604,9 @@ public partial class LiveEditWindow
 
         foreach (GraphicItem g in _graphicItems)
         {
-            // Text goes to air as a picture of itself, drawn at exactly the size it is shown.
-            string path = g.Text is null ? g.Path : TextFile(g);
+            // Text goes to air as a picture of itself, drawn at exactly the size it is shown. An XML
+            // item's picture is the live one, not in the EDL.
+            string path = g.Xml ? "" : g.Text is null ? g.Path : TextFile(g);
             string? cue = null;
             long from = 0, last = 0, offset = 0;
             double step = rate;
@@ -1514,7 +1618,7 @@ public partial class LiveEditWindow
 
                 spans.Add(new GraphicSpan(g.Id, path, g.Layer, cue, from, last + Math.Max(1, (long)Math.Ceiling(step)), step,
                     offset, ToRecording(g.Frames), ToRecording(g.FadeInFrames), ToRecording(g.FadeOutFrames),
-                    g.X, g.Y, g.Width, g.Height));
+                    g.X, g.Y, g.Width, g.Height, Live: g.Xml));
                 open = false;
             }
 

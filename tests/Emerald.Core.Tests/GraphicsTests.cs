@@ -89,6 +89,23 @@ public sealed class GraphicsTests
     }
 
     [Fact]
+    public void A_new_fade_out_changes_nothing_before_the_earlier_fade_starts()
+    {
+        // 3 December: a fade out set on an XML item already on air was counted from its start, so
+        // playback refused it - and every revision after it - and air kept the item as it was.
+        GraphicSpan[] before = [Span("a", 1000, 1250)];
+
+        Assert.Equal(1225, Graphics.FirstDifference(before, [Span("a", 1000, 1250, fadeOut: 25)]));
+        Assert.Equal(1200, Graphics.FirstDifference([Span("a", 1000, 1250, fadeOut: 50)], [Span("a", 1000, 1250, fadeOut: 10)]));
+
+        // Shorter and with a fade at once: from where the new, shorter one starts fading.
+        Assert.Equal(1100, Graphics.FirstDifference(before, [Span("a", 1000, 1125, fadeOut: 25)]));
+
+        // A fade in is still a change from the start.
+        Assert.Equal(1000, Graphics.FirstDifference(before, [Span("a", 1000, 1250, fadeIn: 25)]));
+    }
+
+    [Fact]
     public void Playback_takes_an_end_lengthened_on_air_but_refuses_a_graphic_moved_under_air()
     {
         LiveAir air = OnAir();

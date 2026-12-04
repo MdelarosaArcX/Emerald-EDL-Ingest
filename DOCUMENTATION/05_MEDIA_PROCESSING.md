@@ -537,6 +537,17 @@ Live Edit's Graphics lane (PNG, GIF and text) is laid over air by `src/Emerald.V
 - **Why a file, not text in the compositor:** WPF draws text only on an STA thread, and the compositor prepares pictures on background tasks. Live Edit's UI thread is STA.
 - **Never rewritten while air may read it.** The file is named after a hash of everything drawn (words, font, size, style, colour, alignment, width, height), so a change makes a new file and the same look reuses the old one. Files are made only when the EDL is sent. Live Edit deletes ones unused for a day, and never one on air now.
 
+**XML items follow the feed, 5 seconds after it is ready** (Live Edit's XML FEED tab; `src/Emerald.LiveEdit/LiveEditWindow.Xml.cs`, `src/Emerald.Core/XmlFeed.cs`).
+- Their spans carry `Live = true` and no path. The EDL says only when they show. What they show comes from `LiveXml`, a history of changes, each with the moment (UTC) it goes on air: a new file read (after the tab's wait), or a change of place or look.
+- That moment is `LiveXml.OnAirFrom`: `LiveXml.Lead` (5 s) after the change while live (`LiveAir` not Off or Failed), at once otherwise. 5 s is inside Live Edit's 10 s no edit zone, so the change is on the timeline ahead of the on-air marker before air takes it.
+- Timed by the clock, not by when the frame on air was recorded. Air is played out by the clock, so the second given is the second it goes on air. Until 3 December it followed the programme delay, which put it on air a delay later and drifted by seconds.
+- Live Edit draws the text into a PNG in `graphics/text/` in the same way as a text graphic, and adds the change.
+- For each frame the compositor takes the change on air now (`LiveXml.At(UtcNow)`), and prepares the next one 6 s before its moment (`GraphicsCompositor.LiveLookahead`), so it is on its own frame. One not ready in time leaves the text before it on, never a blank frame. A move alone needs no new picture. A change to no text (a file with no text) shows nothing.
+- Live Edit's big screen, while live, takes the text as far from now as the playhead is from the on-air marker; with nothing live, the text now.
+- The history keeps 30 hours (`LiveXml.KeepFor`) and at most 50,000 changes, in memory.
+- The file is read with `DtdProcessing.Prohibit` and no resolver (no XXE, no entity expansion), at most 4 MB, in the encoding it declares, off the UI thread.
+- Measured in Live Edit off-screen with a real hot folder: the first file read in about 110 ms; an overwrite with a 2 s wait showed after about 2.1 s; armed for Go Live, an overwrite was read 90 ms after the drop and given its on-air moment 4.97 s after that; other files in the folder ignored; a broken file logged with the text before kept. In the compositor with a set clock: the text before stays until the change's second, and the change is on that very frame.
+
 **How it reaches the transmitter:**
 - Live Edit sends graphics with the EDL as `GraphicSpan`s (`src/Emerald.Core/Graphics.cs`), as it sends levels. `LiveAir.Submit` swaps them whole, and the transmitter reads `LiveAir.Graphics` every frame.
 - Each span is pinned to the pictures it was laid over: to recording frames, or to a cue's id and its offset into the cue's media. Live Edit splits a graphic where the picture under it changes (recording, ingest item, or across a cut). `ImageOffset` and `ImageFrames` keep fades and GIF timing running across the spans as one.

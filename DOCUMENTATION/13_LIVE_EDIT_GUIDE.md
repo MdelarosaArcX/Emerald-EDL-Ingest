@@ -198,9 +198,47 @@ Changing the words, font or size keeps the graphic stretched as much as before; 
 
 **On air.** A graphic goes to air with the timeline, through Go Live or the playback deck's tidal lock, when the on-air marker reaches it. It goes out on SDI and on the IP stream alike. It stays on the pictures it was laid over: over an ingest item it follows that item's media, and an insert or a deleted scene before it does not shift it off them.
 
-**The no edit zone applies.** Once air has reached a graphic's start, it cannot be moved, resized, faded differently at the start, or removed. Its end can still be dragged later, as long as the end is ahead of the zone. A file that is missing when air reaches it is left off and logged (`graphics.missing`); air carries on.
+**The no edit zone applies.** Once air has reached a graphic's start, it cannot be moved, resized, faded differently at the start, or removed. Its end can still be dragged later or earlier, and its fade out changed, as long as the end (or where the fade out starts) is ahead of the zone. Until 3 December a new fade out on a graphic already on air was refused by playback though Live Edit took it, and every edit after it was refused too, so air kept the graphic as it was. A file that is missing when air reaches it is left off and logged (`graphics.missing`); air carries on.
 
 The timeline, graphics included, is not saved when Live Edit closes, as before.
+
+### XML feed: live text from a hot folder
+
+Another system (a scoreboard, a newsroom, a script) writes an XML file into a folder. Emerald reads its text and puts it on the screen, and on air, and changes it whenever the file is overwritten.
+
+1. Open the **XML FEED** tab beside Graphics.
+2. **Hot folder:** press **Browse** and choose the folder, or type its path and press Enter.
+3. **File name:** the one file that is read, `onair.xml` by default. `.xml` is added if you leave it off. Any other file dropped in the folder, XML or not, is ignored.
+4. **Show after (s):** how long to wait after a new file lands before its text shows, on the big screen and on air. 0 shows it at once. The first file read, and a file read again because you changed the folder, name or Read, show at once.
+5. **Read:** which text.
+   - Empty: all the text in the file, one line per element that has text.
+   - An element name, such as `title`: the text of every element with that name.
+   - An XPath starting with `/`, such as `/news/item[1]/title` or `/news/ticker/@speed`: exactly those.
+6. **Position (top left):** where the text goes, in pixels of the 1920x1080 picture. The top left corner, 0,0, by default. While the tab is open the text, or "XML text shows here" before any file, is drawn on the big screen. You can drag it there too.
+7. **Font, Size, B, I, Lines, Colour:** as for a text graphic.
+8. Press **Add to timeline**. An XML item goes on the **XML** lane under the Graphics lane, at the playhead, for 10 seconds.
+
+On the XML lane, XML items move, trim from either end, fade and delete exactly like graphics, with the same no edit zone rules. Only one shows at a time: a new one stops short of the next, and a move or trim onto another is not taken. Their properties show the timing and fades. Place and look are on the tab, and apply to every XML item.
+
+**Now showing** on the tab shows the text in use, and the line under it says when it was read, or that a new file is waiting.
+
+**When a new file reaches air.** Once a new file is read, and the tab's **Show after** wait has passed:
+- **While live** (Go Live or the playback deck's tidal lock), it goes on air **5 seconds later**, timed by the clock, not a programme delay later. On the timeline it appears 5 seconds ahead of the on-air marker, inside the 10 second no edit zone, and meets the marker on its second. With Show after at 5 s, a file dropped at 10:00:00 is on air at 10:00:10.
+- **With nothing live**, it shows at once, at every playhead.
+- The tab's status line counts down: "On air in 5 s, at 10:00:10." The log says the same (`xml.read`).
+- A new file under an XML item already on air changes it on air the same way. This is allowed inside the no edit zone, because it is not an edit.
+
+A change of place or look on the tab reaches air the same way, 5 seconds later while live. The big screen shows the current place and look at every playhead, so you can see where you are putting it.
+
+**When the file is bad:**
+- One still being written is tried again for a few seconds.
+- One that is not valid XML, or is larger than 4 MB, is logged (`xml.bad`) and the text before it stays on.
+- A file that is deleted leaves the last text on.
+- A file with no text shows nothing.
+
+Files are read with no DTD and no external entities, so a file cannot make Emerald read other files or reach the network.
+
+The folder is watched for the file landing, being overwritten or being renamed into place. A check four times a second backs this up for network folders. Reading happens off the screen's thread, so a slow or lost network folder does not freeze Live Edit.
 
 ### Delete a scene
 
@@ -394,6 +432,8 @@ Neither changes anything recorded or on air.
 | Part | Left click | Notes |
 |---|---|---|
 | Ruler | Moves the playhead | Middle-drag pans |
+| GRAPHICS lane | Selects a graphic. Drag the middle to move it, an edge to trim it. | Only there once a graphic is placed |
+| XML lane | Selects an XML item. Drag the middle to move it, an edge to trim it. | Only there once an XML item is placed |
 | INGEST lane | Selects the item and moves the playhead | Refused in the no edit zone. Accepts a drop. |
 | Segments lane | Moves the playhead and shows a details card for the segment or bookmark. A deleted scene is selected with its marks. | Refused in the no edit zone, and the playhead stays put. Accepts a drop. |
 | INGEST AUDIO lane | Picks up that item's sound and moves the playhead | Refused in the no edit zone. Accepts a drop. |
@@ -534,6 +574,8 @@ The lower list is Live Edit's part of the application log. **Clear** empties thi
 | Green waveform | Sound still to air. Amber once aired. Light blue on the ingest sound lane. |
 | Amber shading on the AUDIO lane | Changed level, with its dB |
 | White line on the AUDIO lane | A sound cut |
+| Purple block on the GRAPHICS lane | A picture or text graphic. Dark ramps at the ends are its fades. |
+| Teal block on the XML lane, `XML` and the text's first line | An XML item |
 
 "Conformed" means the transmitter has confirmed this edit as it reached the no edit zone.
 

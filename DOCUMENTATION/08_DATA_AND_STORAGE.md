@@ -164,6 +164,11 @@ There is no delete code, so the database grows with history. Removing a finished
 | `recordingGpuProxy` | true | Auto: encode the proxy on an NVIDIA or Intel card if one works, otherwise on the CPU. False is CPU only. |
 | `liveBoardIndex`, `livePorts`, `liveDelaySeconds`, `liveDelayStart`, `liveHeadroomSeconds` | 0, empty, 120, 0, 300 | Last Go Live. `liveDelayStart` is a number: 0 Fixed, 1 FromFirstSegment, 2 WhenFirstSegmentReady. |
 | `liveIpOnly` | false | Go Live last went out as the IP stream only, no TX port. `livePorts` keeps the ports. |
+| `xmlHotFolder`, `xmlFileName` | empty, `onair.xml` | Live Edit's XML FEED tab: the folder watched, and the only file in it that is read |
+| `xmlRefreshSeconds` | 0 | Seconds from a new XML file landing to its text showing |
+| `xmlSelect` | empty | Which text: empty for all, an element name, or an XPath starting with `/` |
+| `xmlX`, `xmlY` | 0, 0 | Top left of the XML text on the 1920x1080 picture |
+| `xmlFont`, `xmlFontSize`, `xmlBold`, `xmlItalic`, `xmlColor`, `xmlAlign` | Segoe UI, 48, true, false, `#FFFFFF`, 0 | The XML text's look. `xmlAlign`: 0 left, 1 centred, 2 right. |
 | `delayReadyRevisited` | false | Set when `Migrate` has turned `keepDelayReady` on once. |
 | `keepDelayReady` | true | Keep a ring filling while recording, about 6 GB a minute at 1080p25 written to the ring file. About 4 s of it stays in memory (a few hundred MB), plus up to 15 s for a reader close behind the writer; the rest is written ahead to the ring file. Set from **Delay ready** on the Capture deck, and applies from the next recording. Turned on once for every existing install by `Migrate` (`delayReadyRevisited`); turning it off afterwards is kept. Off means no ring until something is armed, and air is black while the delay fills. |
 | `softwareRendering` | false | WPF software mode |

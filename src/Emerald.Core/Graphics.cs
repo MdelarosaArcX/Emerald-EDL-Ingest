@@ -19,6 +19,11 @@ namespace Emerald.Core;
 /// Set for a text graphic, typed in Live Edit rather than imported: then <paramref name="Path"/> is
 /// empty, and the text is drawn into a picture of its own when it goes to air.
 /// </param>
+/// <param name="Xml">
+/// An XML item, on the XML lane: it shows the XML hot folder's text, whatever it is when air gets
+/// there - see <see cref="LiveXml"/>. Its place and look are the XML tab's, not its own, so
+/// <paramref name="Path"/> is empty and <paramref name="X"/> to <paramref name="Height"/> are unused.
+/// </param>
 public sealed record GraphicItem(
     string Id,
     string Path,
@@ -31,11 +36,12 @@ public sealed record GraphicItem(
     long FadeInFrames = 0,
     long FadeOutFrames = 0,
     int Layer = 0,
-    GraphicText? Text = null)
+    GraphicText? Text = null,
+    bool Xml = false)
 {
     public long EndFrame => StartFrame + Frames;
 
-    public string Name => Text is { } text ? $"Text: {text.Label}" : System.IO.Path.GetFileName(Path);
+    public string Name => Xml ? "XML text" : Text is { } text ? $"Text: {text.Label}" : System.IO.Path.GetFileName(Path);
 }
 
 public enum GraphicTextAlign { Left, Center, Right }
@@ -87,6 +93,10 @@ public sealed record GraphicText(
 /// <param name="Step">Anchored positions per frame of the item: 1 over the recording, the cue's speed over its media.</param>
 /// <param name="ImageOffset">Frames of the whole item before this span begins.</param>
 /// <param name="ImageFrames">The whole item's length, in frames.</param>
+/// <param name="Live">
+/// An XML item: the picture, its place and its size are <see cref="LiveXml.Picture"/> as it is on
+/// each frame, not <paramref name="Path"/> and the box here.
+/// </param>
 public sealed record GraphicSpan(
     string Id,
     string Path,
@@ -102,7 +112,8 @@ public sealed record GraphicSpan(
     int X,
     int Y,
     int Width,
-    int Height);
+    int Height,
+    bool Live = false);
 
 /// <summary>
 /// Where air is, as graphics are matched to it: in an ingest item's picture (<see cref="CueId"/>
@@ -198,7 +209,8 @@ public static class Graphics
     ///
     /// <b>A longer or shorter end is only a change from where it ends.</b> Extending a graphic
     /// already on air must be allowed: the frames it has shown are the same in both, and so is
-    /// everything up to where the shorter version starts fading out. Only spans over the
+    /// everything up to where the shorter version starts fading out. A new fade out is the same:
+    /// a change from where the earlier of the two fades starts. Only spans over the
     /// recording are counted; over an ingest item's media there is no recording frame to name.
     /// </summary>
     public static long? FirstDifference(IReadOnlyList<GraphicSpan> before, IReadOnlyList<GraphicSpan> after)
@@ -215,7 +227,11 @@ public static class Graphics
             if (!now.TryGetValue(key, out GraphicSpan? b)) { At(a.From); continue; }
             if (a == b) continue;
 
-            if (a with { To = b.To, ImageFrames = b.ImageFrames } == b)
+            // Only the end or the fade out moved: the same as Live Edit's own rule - a change from
+            // where the earlier of the two starts fading, not from the start. Counting a new fade
+            // out from the start refused it once the graphic was on air, though Live Edit allowed
+            // it, and every revision after it was refused too: air kept the old graphic.
+            if (a with { To = b.To, ImageFrames = b.ImageFrames, FadeOut = b.FadeOut } == b)
                 At(Math.Min(FadeStart(a), FadeStart(b)));
             else
                 At(Math.Min(a.From, b.From));

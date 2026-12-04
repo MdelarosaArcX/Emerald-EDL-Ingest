@@ -241,6 +241,36 @@ public sealed class AppSettings
     /// <summary>Go Live last went out as the IP stream only, through no TX port.</summary>
     [JsonPropertyName("liveIpOnly")] public bool LiveIpOnly { get; set; }
 
+    // Live Edit's XML tab: a hot folder, the one file name it takes, how long to wait before a new
+    // file is shown, and where and how its text is drawn.
+
+    /// <summary>The folder watched for the XML file. Empty: not watching.</summary>
+    [JsonPropertyName("xmlHotFolder")] public string XmlHotFolder { get; set; } = "";
+
+    /// <summary>The only file in the hot folder that is read. Anything else dropped there is left alone.</summary>
+    [JsonPropertyName("xmlFileName")] public string XmlFileName { get; set; } = "onair.xml";
+
+    /// <summary>Seconds from a new file being dropped to its text showing, on the big screen and on air.</summary>
+    [JsonPropertyName("xmlRefreshSeconds")] public int XmlRefreshSeconds { get; set; }
+
+    /// <summary>Which text: empty for all of it, an element name, or an XPath starting with /.</summary>
+    [JsonPropertyName("xmlSelect")] public string XmlSelect { get; set; } = "";
+
+    /// <summary>Top left of the text on the 1920x1080 screen, in pixels: the top left corner by default.</summary>
+    [JsonPropertyName("xmlX")] public int XmlX { get; set; }
+    [JsonPropertyName("xmlY")] public int XmlY { get; set; }
+
+    [JsonPropertyName("xmlFont")] public string XmlFont { get; set; } = "Segoe UI";
+    [JsonPropertyName("xmlFontSize")] public double XmlFontSize { get; set; } = 48;
+    [JsonPropertyName("xmlBold")] public bool XmlBold { get; set; } = true;
+    [JsonPropertyName("xmlItalic")] public bool XmlItalic { get; set; }
+
+    /// <summary>#RRGGBB, or #AARRGGBB when see-through.</summary>
+    [JsonPropertyName("xmlColor")] public string XmlColor { get; set; } = "#FFFFFF";
+
+    /// <summary>0 left, 1 centre, 2 right: how the lines sit against each other.</summary>
+    [JsonPropertyName("xmlAlign")] public int XmlAlign { get; set; }
+
     [JsonPropertyName("liveDelaySeconds")] public int LiveDelaySeconds { get; set; } = 120;
 
     /// <summary>Whether Go Live last started a set delay behind, or from the first segment.</summary>

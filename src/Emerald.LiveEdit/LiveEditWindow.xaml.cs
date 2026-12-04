@@ -399,6 +399,7 @@ public partial class LiveEditWindow : Window
         {
             LoadBookmarks();
             LoadClips();
+            StartXml();
             ShowZoom();
             ShowPosition();
             ApplyLevel();
@@ -999,6 +1000,17 @@ public partial class LiveEditWindow : Window
 
     private void Refresh_Click(object sender, RoutedEventArgs e)
     {
+        // The XML file read again now, whatever its time says.
+        if (_showingXml)
+        {
+            _xmlStamp = null;
+            _xmlDue = null;
+            _xmlImmediate = true;
+            _xmlError = null;
+            PollXml();
+            return;
+        }
+
         if (_showingGraphics)
         {
             LoadGraphics();
@@ -4913,6 +4925,7 @@ public partial class LiveEditWindow : Window
 
         UnwireLive();
         _graphicsWatcher?.Dispose();
+        StopXml();
         LeaveRecordingView();
         _heldPicture.Dispose();
 
@@ -4958,24 +4971,33 @@ public partial class LiveEditWindow : Window
     {
         bool ingest = ReferenceEquals(sender, IngestTab);
         bool graphics = ReferenceEquals(sender, GraphicsTab);
+        bool xml = ReferenceEquals(sender, XmlTab);
 
-        CaptureTab.IsChecked = !ingest && !graphics;
+        CaptureTab.IsChecked = !ingest && !graphics && !xml;
         IngestTab.IsChecked = ingest;
         GraphicsTab.IsChecked = graphics;
+        XmlTab.IsChecked = xml;
 
-        if (ingest == _showingIngest && graphics == _showingGraphics) return;
+        if (ingest == _showingIngest && graphics == _showingGraphics && xml == _showingXml) return;
 
         _showingIngest = ingest;
         _showingGraphics = graphics;
+        _showingXml = xml;
 
-        ClipList.Visibility = ingest || graphics ? Visibility.Collapsed : Visibility.Visible;
+        ClipList.Visibility = ingest || graphics || xml ? Visibility.Collapsed : Visibility.Visible;
         IngestPanel.Visibility = ingest ? Visibility.Visible : Visibility.Collapsed;
         GraphicsPanel.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
+        XmlPanel.Visibility = xml ? Visibility.Visible : Visibility.Collapsed;
         IngestSettingsButton.Visibility = ingest ? Visibility.Visible : Visibility.Collapsed;
         ImportGraphicsButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
         AddTextButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
+        AddXmlButton.Visibility = xml ? Visibility.Visible : Visibility.Collapsed;
 
-        if (graphics) LoadGraphics();
+        // The XML text shown to be placed comes and goes with the tab.
+        ShowGraphicsPreview(force: true);
+
+        if (xml) LoadXmlTab();
+        else if (graphics) LoadGraphics();
         else if (ingest) LoadIngest();
         else LoadClips();
     }
@@ -4989,7 +5011,16 @@ public partial class LiveEditWindow : Window
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
         StorePaths store = MediaLibrary.PathsFor(_settings);
-        string folder = _showingGraphics
+
+        if (_showingXml && _settings.XmlHotFolder.Trim().Length == 0)
+        {
+            Refuse("XML FEED - no hot folder is chosen yet. Browse for one first.");
+            return;
+        }
+
+        string folder = _showingXml
+            ? _settings.XmlHotFolder.Trim()
+            : _showingGraphics
             ? MediaLibrary.GraphicsFolder()
             : _showingIngest
             ? _ingestFolder is { IsLoose: false } open ? open.Path : IngestLibrary.RootFor(_settings)
