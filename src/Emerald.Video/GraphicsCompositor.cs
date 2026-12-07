@@ -20,6 +20,11 @@ namespace Emerald.Video;
 /// inside the no edit zone. One that is not ready when air reaches it is left off until it is,
 /// and said once; a file that cannot be read is said once and never stops air.
 ///
+/// <b>XML items follow the feed.</b> Their picture is not in the EDL: it is the XML text on air at
+/// this moment by the clock - <see cref="LiveXml.At"/> now - and a new file is given its moment when
+/// it is read: <see cref="LiveXml.Lead"/> later while live. Each change is prepared a few seconds
+/// before its moment; one not ready in time leaves the text before it on, never a blank frame.
+///
 /// <b>The blend.</b> Each image pixel is kept as its BT.709 limited-range Y, U and V, already
 /// multiplied by its alpha, and its alpha. Luma is blended per pixel; chroma per pair, as UYVY
 /// carries it, from the two image pixels over that pair weighted by their alpha.
@@ -37,6 +42,15 @@ public sealed class GraphicsCompositor
     private readonly HashSet<string> _said = new();
     private IReadOnlyList<GraphicSpan>? _seen;
     private byte[]? _scratch;
+
+    // The XML text: its pictures being prepared, and the last one ready with the place it was for.
+    private readonly Func<DateTime> _clock;
+    private readonly Dictionary<Key, Task<Prepared?>> _live = new();
+    private Prepared? _liveReady;
+    private XmlPicture? _liveReadyFor;
+
+    /// <summary>How far ahead of air a change of the XML text is got ready.</summary>
+    public static readonly TimeSpan LiveLookahead = TimeSpan.FromSeconds(6);
 
     internal readonly record struct Key(string Path, int Width, int Height);
 
@@ -58,9 +72,12 @@ public sealed class GraphicsCompositor
     }
 
     /// <param name="spans">Read every frame: the graphics of the newest EDL revision taken.</param>
-    public GraphicsCompositor(Func<IReadOnlyList<GraphicSpan>> spans, int width, int height, int frameRate)
+    /// <param name="clock">Now, UTC, for the XML text on air now. The system clock unless a test gives one.</param>
+    public GraphicsCompositor(Func<IReadOnlyList<GraphicSpan>> spans, int width, int height, int frameRate,
+                              Func<DateTime>? clock = null)
     {
         _spans = spans;
+        _clock = clock ?? (() => DateTime.UtcNow);
         _width = width;
         _height = height;
         _frameRate = Math.Max(1, frameRate);
@@ -92,8 +109,16 @@ public sealed class GraphicsCompositor
         foreach (GraphicShowing graphic in showing)
         {
             GraphicSpan span = graphic.Span;
+            Prepared? prepared;
+            int x = span.X, y = span.Y;
 
-            if (Ready(span) is not { } prepared) continue;
+            if (span.Live)
+            {
+                if (Live() is not { } live) continue;
+                (prepared, x, y) = live;
+            }
+            else if (Ready(span) is { } ready) prepared = ready;
+            else continue;
 
             if (into is null)
             {
@@ -108,16 +133,81 @@ public sealed class GraphicsCompositor
             Plane plane = prepared.Frames[Math.Min(prepared.Frames.Length - 1, prepared.Image.FrameAt(ms))];
             int opacity = (int)Math.Round(graphic.Opacity * 255);
 
-            Blend(into, _width, _height, plane, prepared.Width, prepared.Height, span.X, span.Y, opacity);
+            Blend(into, _width, _height, plane, prepared.Width, prepared.Height, x, y, opacity);
         }
 
         return into ?? frame;
     }
 
+    /// <summary>
+    /// The XML text's picture and where it goes, now. The next change is started preparing
+    /// <see cref="LiveLookahead"/> before its moment; one not ready then leaves the last on, at its
+    /// own place. A move alone needs no new picture, so it is followed on its moment.
+    /// </summary>
+    private (Prepared Picture, int X, int Y)? Live()
+    {
+        DateTime t = _clock();
+        XmlPicture? now = LiveXml.At(t);
+
+        if (now is null)
+        {
+            // Nothing then: no file read yet, or one with no text. Not the text before.
+            _liveReady = null;
+            _liveReadyFor = null;
+            return null;
+        }
+
+        Key? current = Usable(now) ? new Key(now.Path, now.Width, now.Height) : null;
+        Key? upcoming = null;
+
+        if (LiveXml.After(t) is { Picture: { } next } change && change.At - t <= LiveLookahead && Usable(next))
+            upcoming = new Key(next.Path, next.Width, next.Height);
+
+        // Only what is on now and what comes next is kept in hand.
+        foreach (Key old in _live.Keys.Where(k => k != current && k != upcoming).ToList()) _live.Remove(old);
+
+        if (upcoming is { } soon && !_live.ContainsKey(soon)) _live[soon] = Task.Run(() => Prepare(soon));
+
+        if (current is { } key)
+        {
+            if (!_live.TryGetValue(key, out Task<Prepared?>? task)) _live[key] = task = Task.Run(() => Prepare(key));
+
+            if (task is { IsCompletedSuccessfully: true, Result: { } done })
+            {
+                _liveReady = done;
+                _liveReadyFor = now;
+            }
+            else if (task is { IsFaulted: true } failed)
+            {
+                SayLive("missing", LogLevel.Error, now,
+                    $"GRAPHICS  the XML text could not be shown on air: {failed.Exception?.GetBaseException().Message} " +
+                    "The text before it stays.");
+            }
+        }
+
+        if (_liveReady is null || _liveReadyFor is null) return null;
+
+        // The picture on air is the newest one: then at the newest place too.
+        bool same = _liveReadyFor.Path == now.Path && _liveReadyFor.Width == now.Width && _liveReadyFor.Height == now.Height;
+        XmlPicture at = same ? now : _liveReadyFor;
+
+        return (_liveReady, at.X, at.Y);
+    }
+
+    private static bool Usable(XmlPicture picture) => picture.Path.Length > 0 && picture.Width > 0 && picture.Height > 0;
+
+    private void SayLive(string what, LogLevel level, XmlPicture picture, string message)
+    {
+        if (!_said.Add($"{what}|{picture.Path}")) return;
+
+        ActivityLog.Shared.Write(LogSource.LiveEdit, level, message, @event: $"graphics.xml{what}", file: picture.Path);
+    }
+
     /// <summary>Starts preparing every image in the list not already in hand, and lets go of the ones no longer in it.</summary>
     private void PrepareAll(IReadOnlyList<GraphicSpan> spans)
     {
-        var wanted = spans.Select(KeyOf).Where(k => k.Width > 0 && k.Height > 0).ToHashSet();
+        // Not the XML items': their picture is the live one, prepared as it changes.
+        var wanted = spans.Where(s => !s.Live).Select(KeyOf).Where(k => k.Width > 0 && k.Height > 0).ToHashSet();
 
         foreach (Key key in wanted)
             _prepared.GetOrAdd(key, k => Task.Run(() => Prepare(k)));

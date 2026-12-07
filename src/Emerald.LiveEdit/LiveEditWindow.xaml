@@ -89,11 +89,11 @@
                            ToolTip="The version of Emerald running on this machine"/>
 
                 <StackPanel Orientation="Horizontal" Margin="20,0,0,0" VerticalAlignment="Center">
-                    <Button Content="&#8592;" Style="{StaticResource GhostButton}" Width="26"
+                    <Button Content="&#8592;" Style="{StaticResource GhostButton}" Padding="0" Width="26"
                             Click="DayBack_Click" ToolTip="The day before"/>
                     <TextBlock x:Name="DayText" Margin="8,0,8,0" VerticalAlignment="Center"
                                FontFamily="Consolas" FontSize="12" Foreground="{StaticResource Text}"/>
-                    <Button Content="&#8594;" Style="{StaticResource GhostButton}" Width="26"
+                    <Button Content="&#8594;" Style="{StaticResource GhostButton}" Padding="0" Width="26"
                             Click="DayForward_Click" ToolTip="The day after"/>
                 </StackPanel>
 
@@ -235,7 +235,7 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,8">
-                        <Button DockPanel.Dock="Right" Content="&#10005;" Style="{StaticResource GhostButton}"
+                        <Button DockPanel.Dock="Right" Content="&#10005;" Style="{StaticResource GhostButton}" Padding="0"
                                 Width="24" Height="22" Click="GraphicPropsClose_Click" ToolTip="Close"/>
                         <TextBlock Text="GRAPHIC" Foreground="{StaticResource Accent}" FontWeight="Bold"
                                    FontSize="11" VerticalAlignment="Center"/>
@@ -297,7 +297,7 @@
                                 <Border x:Name="GraphicColorFill" Width="28" Height="16" CornerRadius="2"
                                         BorderBrush="#60FFFFFF" BorderThickness="1" Background="White"/>
                             </Button>
-                            <TextBox x:Name="GraphicColorHex" Grid.Column="1" Height="24" Margin="6,0,0,0"
+                            <TextBox x:Name="GraphicColorHex" Padding="6,0" FontSize="12" Grid.Column="1" Height="24" Margin="6,0,0,0"
                                      FontFamily="Consolas" VerticalContentAlignment="Center"
                                      KeyDown="GraphicColorHex_KeyDown" LostKeyboardFocus="GraphicColorHex_LostFocus"
                                      ToolTip="Hex: #RRGGBB, or #AARRGGBB for see-through. Enter to take it."/>
@@ -308,6 +308,8 @@
                         </Popup>
                     </StackPanel>
 
+                    <!-- Not for an XML item: its place and look are the XML tab's. -->
+                    <StackPanel x:Name="GraphicPlaceProps">
                     <TextBlock Text="POSITION" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
                     <Grid Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
@@ -343,6 +345,7 @@
                                   Foreground="{StaticResource Text}" VerticalAlignment="Center"
                                   ToolTip="Change width and height together"/>
                     </DockPanel>
+                    </StackPanel>
 
                     <TextBlock Text="FADE (SECONDS)" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
                     <Grid Margin="0,0,0,10">
@@ -488,6 +491,10 @@
                                       Style="{StaticResource IpSmallToggle}" Height="24"
                                       Padding="10,0" FontSize="10" Click="Tab_Changed"
                                       ToolTip="PNG and GIF pictures to lay over the programme"/>
+                        <ToggleButton x:Name="XmlTab" Content="XML FEED" Margin="6,0,0,0"
+                                      Style="{StaticResource IpSmallToggle}" Height="24"
+                                      Padding="10,0" FontSize="10" Click="Tab_Changed"
+                                      ToolTip="Text from an XML file dropped in a hot folder, live on the screen"/>
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -502,6 +509,11 @@
                                 Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
                                 Padding="9,0" Margin="0,0,6,0" Click="AddText_Click"
                                 ToolTip="Put a text graphic on the timeline at the playhead"/>
+                        <!-- An XML item: on the XML lane at the playhead. Only on the XML tab. -->
+                        <Button x:Name="AddXmlButton" Content="Add to timeline" Visibility="Collapsed"
+                                Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
+                                Padding="9,0" Margin="0,0,6,0" Click="AddXml_Click"
+                                ToolTip="Put the XML text on the timeline at the playhead"/>
                         <Button x:Name="IngestSettingsButton" Content="Path" Visibility="Collapsed"
                                 Style="{StaticResource GhostButton}" Height="22" FontSize="10.5"
                                 Padding="9,0" Margin="0,0,6,0" Click="IngestSettings_Click"
@@ -730,6 +742,126 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </Grid>
+
+                <!-- The XML hot folder: where to watch, the one file it takes, how long a new one
+                     waits before it shows, and where and how its text is drawn. -->
+                <ScrollViewer x:Name="XmlPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14,0,14,10">
+                        <TextBlock Text="HOT FOLDER" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <DockPanel Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Right" Content="Browse" Style="{StaticResource GhostButton}"
+                                    Height="24" FontSize="10.5" Padding="9,0" Margin="6,0,0,0"
+                                    Click="XmlBrowse_Click" ToolTip="Choose the folder to watch"/>
+                            <TextBox x:Name="XmlFolderBox" Padding="6,0" FontSize="12" Height="24" VerticalContentAlignment="Center"
+                                     KeyDown="XmlField_KeyDown" LostKeyboardFocus="XmlFolder_LostFocus"
+                                     ToolTip="The folder watched for the XML file. Type a path or Browse."/>
+                        </DockPanel>
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="96"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="FILE NAME" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                                <TextBox x:Name="XmlFileBox" Padding="6,0" FontSize="12" Height="24" VerticalContentAlignment="Center"
+                                         KeyDown="XmlField_KeyDown" LostKeyboardFocus="XmlFile_LostFocus"
+                                         ToolTip="The only file read. Any other file dropped in the folder is left alone."/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="SHOW AFTER (S)" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                                <local:ScrubBox x:Name="XmlRefreshBox" Minimum="0" Maximum="600"
+                                                ValueChanged="XmlRefresh_Changed"
+                                                ToolTip="Seconds from a new file being dropped to its text showing, on the big screen and on air. 0 is at once."/>
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock Text="READ" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <TextBox x:Name="XmlSelectBox" Padding="6,0" FontSize="12" Height="24" Margin="0,0,0,10" VerticalContentAlignment="Center"
+                                 KeyDown="XmlField_KeyDown" LostKeyboardFocus="XmlSelect_LostFocus"
+                                 ToolTip="Empty: all the text in the file, a line for each element. An element name (title): only those. An XPath (/news/item/title): exactly those."/>
+
+                        <TextBlock Text="POSITION (TOP LEFT)" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="18"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="22"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="X" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            <local:ScrubBox x:Name="XmlXBox" Grid.Column="1" Minimum="-3840" Maximum="3840" ValueChanged="XmlPlace_Changed"/>
+                            <TextBlock Grid.Column="2" Text="Y" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            <local:ScrubBox x:Name="XmlYBox" Grid.Column="3" Minimum="-2160" Maximum="2160" ValueChanged="XmlPlace_Changed"/>
+                        </Grid>
+
+                        <TextBlock Text="FONT" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <ComboBox x:Name="XmlFontBox" Height="24" Margin="0,0,0,6"
+                                  SelectionChanged="XmlStyle_Changed" ToolTip="The font">
+                            <ComboBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel/>
+                                </ItemsPanelTemplate>
+                            </ComboBox.ItemsPanel>
+                        </ComboBox>
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="30"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Size" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            <local:ScrubBox x:Name="XmlSizeBox" Grid.Column="1" Minimum="8" Maximum="600"
+                                            ValueChanged="XmlStyle_Changed"/>
+                            <ToggleButton x:Name="XmlBoldBox" Grid.Column="2" Content="B" FontWeight="Bold" Width="26" Height="24"
+                                          Margin="6,0,0,0" Style="{StaticResource IpSmallToggle}"
+                                          Click="XmlStyle_Changed" ToolTip="Bold"/>
+                            <ToggleButton x:Name="XmlItalicBox" Grid.Column="3" Content="I" FontStyle="Italic" Width="26" Height="24"
+                                          Margin="4,0,0,0" Style="{StaticResource IpSmallToggle}"
+                                          Click="XmlStyle_Changed" ToolTip="Italic"/>
+                        </Grid>
+                        <ComboBox x:Name="XmlAlignBox" Height="24" Margin="0,0,0,8"
+                                  SelectionChanged="XmlStyle_Changed" ToolTip="How the lines line up">
+                            <ComboBoxItem Content="Lines to the left"/>
+                            <ComboBoxItem Content="Lines centred"/>
+                            <ComboBoxItem Content="Lines to the right"/>
+                        </ComboBox>
+
+                        <TextBlock Text="COLOUR" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="XmlColorSwatch" Width="36" Height="24" Padding="0"
+                                    Style="{StaticResource GhostButton}" Click="XmlColorSwatch_Click"
+                                    ToolTip="Pick a colour">
+                                <Border x:Name="XmlColorFill" Width="28" Height="16" CornerRadius="2"
+                                        BorderBrush="#60FFFFFF" BorderThickness="1" Background="White"/>
+                            </Button>
+                            <TextBox x:Name="XmlColorHex" Padding="6,0" FontSize="12" Grid.Column="1" Height="24" Margin="6,0,0,0"
+                                     FontFamily="Consolas" VerticalContentAlignment="Center"
+                                     KeyDown="XmlField_KeyDown" LostKeyboardFocus="XmlColorHex_LostFocus"
+                                     ToolTip="Hex: #RRGGBB, or #AARRGGBB for see-through. Enter to take it."/>
+                        </Grid>
+                        <Popup x:Name="XmlColorPopup" PlacementTarget="{Binding ElementName=XmlColorSwatch}"
+                               Placement="Bottom" StaysOpen="False" AllowsTransparency="True" VerticalOffset="4">
+                            <local:ColorPicker x:Name="XmlColorPicker"/>
+                        </Popup>
+
+                        <TextBlock Text="NOW SHOWING" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                        <Border Background="#1F242D" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                CornerRadius="4" Padding="9,7" Margin="0,0,0,6">
+                            <TextBlock x:Name="XmlCurrentText" Foreground="{StaticResource Text}" FontSize="12"
+                                       TextWrapping="Wrap" MaxHeight="140" TextTrimming="CharacterEllipsis"
+                                       Text="(nothing read yet)"/>
+                        </Border>
+                        <TextBlock x:Name="XmlStatusText" Foreground="{StaticResource Muted}" FontSize="10.5"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                </ScrollViewer>
                 </Grid>
             </Grid>
         </Border>
@@ -843,12 +975,12 @@
                      done while watching, and the keyboard is the real control. -->
                 <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal"
                             HorizontalAlignment="Left" VerticalAlignment="Center">
-                    <Button x:Name="ZoomOutButton" Content="&#8722;" Style="{StaticResource GhostButton}"
+                    <Button x:Name="ZoomOutButton" Content="&#8722;" Style="{StaticResource GhostButton}" Padding="0"
                             Width="30" Click="ZoomOut_Click" ToolTip="Show more time (-)"/>
                     <TextBlock x:Name="ZoomText" Width="120" TextAlignment="Center"
                                VerticalAlignment="Center" FontFamily="Consolas" FontSize="11.5"
                                Foreground="{StaticResource Tc}"/>
-                    <Button x:Name="ZoomInButton" Content="+" Style="{StaticResource GhostButton}"
+                    <Button x:Name="ZoomInButton" Content="+" Style="{StaticResource GhostButton}" Padding="0"
                             Width="30" Click="ZoomIn_Click" ToolTip="Show less time, in more detail (+)"/>
 
                     <!-- Two ways of looking at the same recording: every file on the clock, or
@@ -921,6 +1053,9 @@
                     <!-- The graphics lane: PNGs and GIFs laid over the programme, from the Graphics
                          tab. Nothing until there is a graphic, then a sub-lane for each layer used. -->
                     <RowDefinition x:Name="GraphicsRow" Height="0"/>
+                    <!-- The XML lane: when the XML hot folder's text shows. Nothing until there is
+                         an XML item. -->
+                    <RowDefinition x:Name="XmlRow" Height="0"/>
                     <!-- The four lanes share the height equally: ingest picture, segments, ingest
                          sound, segment sound. The two ingest rows are set to nothing while nothing
                          has been inserted, so a plain recording gets the whole height for its
@@ -952,12 +1087,22 @@
                         MouseDown="Pan_Down" MouseUp="Pan_Up" MouseLeave="Pan_Leave"
                         ToolTip="Graphics. Click to select, drag to move, drag an edge to change its length. Del removes."/>
 
+                <!-- ====================== the XML lane ======================
+                     When the XML hot folder's text is on the screen. The text itself is whatever
+                     the file says at the time; these blocks say only when. -->
+                <Canvas x:Name="XmlCanvas" Grid.Row="2" ClipToBounds="True"
+                        Background="#13181A" SizeChanged="Timeline_SizeChanged"
+                        MouseLeftButtonDown="Graphics_Down" MouseMove="Graphics_Move"
+                        MouseLeftButtonUp="Graphics_Up" LostMouseCapture="Graphics_LostCapture"
+                        MouseDown="Pan_Down" MouseUp="Pan_Up" MouseLeave="Pan_Leave"
+                        ToolTip="XML text. Click to select, drag to move, drag an edge to change its length. Del removes."/>
+
                 <!-- ====================== the ingest lane ======================
                      The top lane, above the segments, because it is the picture that replaces or
                      goes in among them. Only there once something has been inserted. Takes a drop
                      from the Ingest list anywhere on the timeline, and this is where the result
                      lands - its sound on the ingest audio lane under the segments. -->
-                <Canvas x:Name="IngestCanvas" Grid.Row="2" ClipToBounds="True"
+                <Canvas x:Name="IngestCanvas" Grid.Row="3" ClipToBounds="True"
                         Background="#121823" AllowDrop="True"
                         SizeChanged="Timeline_SizeChanged"
                         DragOver="Overlay_DragOver" Drop="Overlay_Drop"
@@ -969,7 +1114,7 @@
                 <!-- Left button puts the playhead somewhere; the middle button - the scroll
                      wheel pressed - drags the view itself, which is what a hand cursor over a
                      timeline means everywhere else. -->
-                <Canvas x:Name="TrackCanvas" Grid.Row="3" ClipToBounds="True"
+                <Canvas x:Name="TrackCanvas" Grid.Row="4" ClipToBounds="True"
                         SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Timeline_Click" Background="Transparent"
                         PreviewMouseLeftButtonDown="Mark_Down" PreviewMouseMove="Mark_Move"
@@ -981,7 +1126,7 @@
                 <!-- ==================== the ingest audio lane ====================
                      The sound of each ingest item, item by item. A click picks up one item's
                      sound, which [ and ] make quieter and louder. -->
-                <Canvas x:Name="IngestAudioCanvas" Grid.Row="4" ClipToBounds="True"
+                <Canvas x:Name="IngestAudioCanvas" Grid.Row="5" ClipToBounds="True"
                         Background="#10141C" AllowDrop="True"
                         SizeChanged="Timeline_SizeChanged"
                         DragOver="Overlay_DragOver" Drop="Overlay_Drop"
@@ -999,7 +1144,7 @@
                      A recording with several sound tracks has a lane for each inside this one. A
                      click on a lane's name, or a double click in it, chooses that track and asks
                      whether it plays instantly or from a timecode. -->
-                <Canvas x:Name="AudioCanvas" Grid.Row="5" ClipToBounds="True"
+                <Canvas x:Name="AudioCanvas" Grid.Row="6" ClipToBounds="True"
                         Background="#0E1512"
                         SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Audio_Click"
@@ -1007,7 +1152,7 @@
                         MouseLeave="Pan_Leave"
                         ToolTip="The recording's sound, a lane for each track. Click a lane's name, or double-click in it, to choose which plays. Right-click a change to take it off. Click a segment to pick up its sound; C cuts at the playhead; [ ] level. Delete Scene takes out the sound with the picture."/>
 
-                <StackPanel x:Name="AudioButtons" Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Left"
+                <StackPanel x:Name="AudioButtons" Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Left"
                             VerticalAlignment="Top" Margin="48,3,0,0">
                     <Button Content="&#9986; Cut" Style="{StaticResource GhostButton}" Height="20"
                             Padding="6,0" FontSize="10" Click="CutAudio_Click"
@@ -1025,13 +1170,13 @@
                 <!-- Two markers, and they are not the same thing. The playhead is where the
                      operator is looking; the on-air marker is where the transmitter actually
                      is. Red is the one that matters on air. -->
-                <Rectangle x:Name="Playhead" Grid.Row="1" Grid.RowSpan="5" Width="1.5" HorizontalAlignment="Left"
+                <Rectangle x:Name="Playhead" Grid.Row="1" Grid.RowSpan="6" Width="1.5" HorizontalAlignment="Left"
                            Fill="{StaticResource Tc}" Margin="0" IsHitTestVisible="False"/>
 
                 <!-- The no touch zone: from the transmitter to ten seconds ahead of it. What is in
                      it is about to go out, and its media is already being opened, so nothing in it
                      can be selected or changed. Moved like the marker, by margin, every frame. -->
-                <Border x:Name="NoTouchZone" Grid.Row="1" Grid.RowSpan="5" HorizontalAlignment="Left"
+                <Border x:Name="NoTouchZone" Grid.Row="1" Grid.RowSpan="6" HorizontalAlignment="Left"
                         Background="#2EEF4444" BorderBrush="#88EF4444" BorderThickness="0,0,1,0"
                         Margin="0" IsHitTestVisible="False" Visibility="Collapsed"
                         ClipToBounds="True">
@@ -1040,7 +1185,7 @@
                                VerticalAlignment="Top" HorizontalAlignment="Left"/>
                 </Border>
 
-                <Rectangle x:Name="OnAirMarker" Grid.Row="1" Grid.RowSpan="5" Width="2" HorizontalAlignment="Left"
+                <Rectangle x:Name="OnAirMarker" Grid.Row="1" Grid.RowSpan="6" Width="2" HorizontalAlignment="Left"
                            Fill="{StaticResource Bad}" Margin="0" IsHitTestVisible="False"
                            Visibility="Collapsed"/>
 
@@ -1049,7 +1194,7 @@
                      different things and two floating panels competing for the same corner
                      would be worse than one. Positioned near the click and dismissed by
                      clicking anywhere that is not a bookmark or a segment. -->
-                <Border x:Name="DetailsCard" Grid.Row="3" Visibility="Collapsed"
+                <Border x:Name="DetailsCard" Grid.Row="4" Visibility="Collapsed"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Background="#F2141920" BorderBrush="{StaticResource Accent}"
                         BorderThickness="1" CornerRadius="5" Padding="11,9"
@@ -1075,7 +1220,7 @@
                 <!-- Only there when there is something to scroll: at the widest zoom the whole
                      day is across the window and a scrollbar would be a control that does
                      nothing. Its units are frames of the day, like everything else here. -->
-                <ScrollBar x:Name="TimeScroll" Grid.Row="6" Orientation="Horizontal"
+                <ScrollBar x:Name="TimeScroll" Grid.Row="7" Orientation="Horizontal"
                            Height="18" Margin="0,2,0,0" Minimum="0"
                            SmallChange="1" Visibility="Collapsed"
                            Scroll="TimeScroll_Scroll"/>
