@@ -143,7 +143,7 @@ Table: `CaptureFormat.FromStandard`, `src/Emerald.Video/SdiCapture.cs:1098`. `Fr
 
 **Preview signal loss.** Five failed locks in a row mean signal lost. The worker stops the stream and detects again on the same handle, so a format change is picked up.
 
-**Capture signal loss** is not reported once frames have arrived. See the [assessment](11_TECHNICAL_ASSESSMENT.md).
+**Capture signal loss.** Once frames have arrived, 600 ms without a frame is a lost signal. The recording goes on in black and silence at the frame rate, and the signal is looked for again once a second the same way the preview does it: stop, detect, start when it is the recording's standard. See [Media processing](05_MEDIA_PROCESSING.md), slot loop.
 
 **Relays and loopback.** No bypass or relay code exists. The board's default relay state: Not verified.
 
@@ -228,11 +228,11 @@ There is no string parsing into an index. Single-port selectors are combo boxes 
 - **Up to 16 channels:** 4 groups of 4, so 8 stereo pairs. Channel `i` maps to group `i/4`, channel `i%4`.
 - **`VHD_AUDIOINFO`** is hand-built: 1600 bytes, 400 per group, channel array at offset 64, 80 per channel, with `Mode` at +0, `Format` at +4, `DataSize` at +68 and `Data` at +72. A code comment says this was verified against the SDK on a DELTA-3G.
 
-**TX embed** (`SdiOutput.EmbedAudio`, `SdiOutput.cs:155`). `PlayoutService` puts each bed on channels `i*2` and `i*2+1`. The delay and Live Edit transmitters send one stereo pair.
+**TX embed** (`SdiOutput.EmbedAudio`, `SdiOutput.cs:155`). `PlayoutService` puts each bed on channels `i*2` and `i*2+1`. The Live Edit transmitter sends every pair the recording carries; `DelayTransmitter` sends one.
 
 **RX extract** (`SdiAudioReader`). Unused channels return full zero buffers, so a pair counts as present only if a sample is non-zero. `SdiCapture.DetectPairs` watches for 2 seconds and takes the highest count, minimum 1. The count runs from the first pair and stops at the first silent one, so audio on pairs 1 and 3 with pair 2 empty records one pair. No caller passes `audioPairs`, so pairs are always auto-detected.
 
-**Known fault.** On feeds with more than one pair, the delay paths treat multichannel audio as stereo. See the [assessment](11_TECHNICAL_ASSESSMENT.md).
+**On the delayed output**, `RecordingSound.All` sends every pair of the frame's interleaved channels on its own SDI channels, CH 1-2 first, at the level set in Live Edit. Which pair is heard is chosen downstream; Live Edit's choice of pair is for its preview only. The channel count travels with each frame in the delay slot's flags. `DelayTransmitter`, which nothing starts, still reads the sound as stereo. Not yet heard at a card.
 
 ## Error handling by layer
 
@@ -245,7 +245,7 @@ There is no string parsing into an index. Single-port selectors are combo boxes 
 | RX open | Error 18 | Capture: "Capture: RXn is already open in another application - close dCARE and try again." Preview: "Preview: RXn is open in another application - close dCARE to see it here." |
 | RX in-process | `RxBusyException` | Non-yielding holder: "RXn on board b is in use by owner." Yielding holder and claimant: "RXn on board b is already previewing in owner." Capture prefixes "Capture: ". |
 | RX no signal | At start | Capture aborts; preview waits |
-| RX signal lost | Running | Preview: "Signal lost on RXn." Capture: not reported. Tidal lock: at a delay of 0.5 s or less, fails after 10 s of no frames. At any longer delay, plays on for the buffered frames until lag falls half a second below target, then holds the last frame muted until stopped. |
+| RX signal lost | Running | Preview: "Signal lost on RXn." Capture: logged (`capture.signallost`), and black and silence are recorded until it is back (`capture.signalback`). Tidal lock: at a delay of 0.5 s or less, fails after 10 s of no frames. At any longer delay, plays on for the buffered frames until lag falls half a second below target, then holds the last frame muted until stopped. |
 | TX open | SDK failure | `SdiOutputException` naming the call. Error 18 is not translated on TX. |
 | TX push | Returns false | Depends on the path: see the [assessment](11_TECHNICAL_ASSESSMENT.md) |
 

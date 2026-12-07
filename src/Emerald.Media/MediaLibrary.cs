@@ -397,18 +397,28 @@ public static class MediaLibrary
     public static IReadOnlyList<CapturedClip> List(AppSettings settings, int frameRate = 25) =>
         List(PathsFor(settings), MediaProbe.LocateFfprobe(Ffmpeg.Locate(settings.FfmpegPath)), frameRate);
 
-    private static string ResolveDefaultFolder()
+    private static string ResolveDefaultFolder() => Path.Combine(EmeraldFolder(), "media");
+
+    /// <summary>
+    /// Where Live Edit's graphics - the PNGs and GIFs imported on its Graphics tab - are kept:
+    /// a <c>graphics</c> folder beside <c>media</c>, made on first use. Kept out of git like media.
+    /// </summary>
+    public static string GraphicsFolder() => Path.Combine(EmeraldFolder(), "graphics");
+
+    /// <summary>
+    /// The Emerald folder: the solution root when running from a build tree - walked up out of
+    /// bin\&lt;Config&gt;\&lt;tfm&gt;\&lt;rid&gt; - or beside the executable for a copied install.
+    /// </summary>
+    public static string EmeraldFolder()
     {
-        // Walk up out of bin\<Config>\<tfm>\<rid> to the solution root when running from a
-        // build tree; fall back to beside the executable for a copied install.
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
 
         for (int up = 0; up < 6 && dir is not null; up++, dir = dir.Parent)
         {
             if (dir.EnumerateFiles("Emerald.sln").Any())
-                return Path.Combine(dir.FullName, "media");
+                return dir.FullName;
         }
 
-        return Path.Combine(AppContext.BaseDirectory, "media");
+        return AppContext.BaseDirectory;
     }
 }

@@ -21,6 +21,12 @@
 # that is not there, so a fresh clone should still have somewhere to write.
 /media/*
 !/media/.gitkeep
+
+# --- Live Edit's graphics ----------------------------------------------------
+# The PNGs and GIFs imported on Live Edit's Graphics tab. Station artwork, not
+# source: kept on the machine, out of the repository. The folder itself is kept.
+/graphics/*
+!/graphics/.gitkeep
 /graphify-out/
 .graphify*
 
@@ -99,3 +105,4 @@ $RECYCLE.BIN/
 
 # The published, installable folder. Built by publish.bat, not source.
 dist/
+tools/mediamtx/mediamtx.exe

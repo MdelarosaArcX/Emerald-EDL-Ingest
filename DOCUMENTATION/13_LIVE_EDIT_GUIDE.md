@@ -85,6 +85,10 @@ Moving to another day keeps placed items, deleted scenes and sound edits, each a
 
 Live Edit follows the capture deck's two folders: proxies from the low-res folder, masters from the high-res one, which may be on different drives. It reads them fresh from `settings.json` (`AppSettings.SavedStoreFolders`), so a change saved on the deck, or a recording started into new folders, is picked up at the next refresh and logged as `liveedit.capturefolder`. **Folder** on the Capture Media tab opens the old store folder when there is one, otherwise the low-res folder.
 
+**The newest recording first.** The first time Live Edit opens, its first read of the store reads only the newest recording folder, the one being recorded, and shows it. Then it reads every other folder behind it. The store bar says "reading older recordings..." meanwhile.
+- Measured on 28 Nov: on a store of 1,227 clips, the full read took 76 s while recording, with nothing on the timeline.
+- What has been read is kept for as long as Emerald runs (`LiveEditWindow._kept`). Opening Live Edit again reads only files that are new or have just closed.
+
 **Waveforms are read once.** Drawing a segment's sound means decoding the whole file, from the drive the recorder is writing to. So the first time a segment is shown its waveform is read, one segment at a time, at low priority, and kept on disk. After that, even on another day or after a restart, it comes from the cache. A day not opened before fills in its waveforms gradually. An overlay's waveform is read from its small `.preview.mp4` when there is one.
 
 ## How to use it
@@ -105,7 +109,7 @@ Closing the capture deck closes Live Edit too.
 4. To reach an exact frame, type it in the go-to box and press **Enter**. [Accepted forms](#typing-a-position) are listed below.
 5. To check a file without losing your place, click it in the list to preview it in the small monitor. Double-click it to take the timeline there.
 
-The segment still being recorded is amber and has no file that can be opened yet. Where the delay buffer holds it, the big screen shows it from there, labelled `RECORDING - from the delay buffer`, with picture only. To watch the incoming recording itself, press **● REC**.
+The segment still being recorded is amber and has no file that can be opened yet. Where the delay buffer holds it, the big screen shows it from there, labelled `RECORDING - from the delay buffer`, with its sound and waveform, also from the delay buffer. It can be marked and edited like any other part. Playing runs from the last closed file into it, and when the recorder closes it while it plays, the file takes over without a break. Further back than the delay holds, the screen says so. To watch the incoming recording itself, press **● REC**.
 
 ### Mark a range
 
@@ -160,6 +164,82 @@ Choose the mode by what should happen to the recording:
 
 To remove an item, click it on its lane and press **Del**. To change its sound, click it and press **[** or **]**.
 
+### Graphics: pictures over the programme
+
+Graphics are PNG pictures, with their transparency, and animated GIFs laid over the picture on air. Examples are a logo, a sponsor card or a lower third.
+
+1. Open the **GRAPHICS** tab beside Ingest Media and press **Import**. Only PNG and GIF files can be chosen. They are copied into the `graphics` folder beside `media` in the Emerald folder, which git ignores. You can also drop files from Explorer onto the list.
+2. Drag a picture from the list onto the big screen. It goes on the **GRAPHICS** lane at the top of the timeline:
+   - It starts at the playhead and lasts 10 seconds.
+   - It keeps its own size, centred where you dropped it.
+   - It goes on the lowest lane free for that stretch. A higher lane is drawn on top on air.
+3. On the lane:
+   - Drag the middle of a block to move it.
+   - Drag either edge to make it shorter or longer.
+   - Click it to select it. **Del** removes it.
+4. The selected graphic's properties open at the left of the big screen:
+   - **X, Y:** its position, in pixels of the 1920x1080 picture.
+   - **W, H:** its size. It starts at the picture's own size; **Real size** puts that back, and **Keep shape** changes both together.
+   - **Fade in, Fade out:** in seconds. 0 means it cuts in or out.
+   - **Timing:** its start, length and end.
+
+   Drag a number left or right to change it (Shift: faster, Ctrl: finer), or click it and type.
+5. You can also move the selected graphic by dragging it on the big screen, or size it by dragging a corner. Hold Shift to change its shape.
+
+The big screen shows the graphics under the playhead as air will show them, fades and GIF animation included.
+
+**Text.** Press **Add text** on the Graphics tab. A text graphic goes on the lane at the playhead for 10 seconds, centred on the screen, with "Your text here" selected so you can type over it. It moves, trims, sizes and fades exactly like a picture. Its properties add:
+- **Text:** the words. Enter starts a new line.
+- **Font, Size, B, I:** any font installed on the machine, its size in programme pixels, bold and italic.
+- **Lines:** to the left, centred or to the right, for text of more than one line.
+- **Colour:** click the swatch for a picker (drag in the square for shade, along the bar for hue, or click a common colour), or type hex in the box and press Enter: `#RRGGBB`, `#RGB`, or `#AARRGGBB` for see-through text.
+
+Changing the words, font or size keeps the graphic stretched as much as before; **Text size** sets it back to the text's own size. Text is sharp at any size, because air is given it drawn at exactly the size it is shown.
+
+**On air.** A graphic goes to air with the timeline, through Go Live or the playback deck's tidal lock, when the on-air marker reaches it. It goes out on SDI and on the IP stream alike. It stays on the pictures it was laid over: over an ingest item it follows that item's media, and an insert or a deleted scene before it does not shift it off them.
+
+**The no edit zone applies.** Once air has reached a graphic's start, it cannot be moved, resized, faded differently at the start, or removed. Its end can still be dragged later or earlier, and its fade out changed, as long as the end (or where the fade out starts) is ahead of the zone. Until 3 December a new fade out on a graphic already on air was refused by playback though Live Edit took it, and every edit after it was refused too, so air kept the graphic as it was. A file that is missing when air reaches it is left off and logged (`graphics.missing`); air carries on.
+
+The timeline, graphics included, is not saved when Live Edit closes, as before.
+
+### XML feed: live text from a hot folder
+
+Another system (a scoreboard, a newsroom, a script) writes an XML file into a folder. Emerald reads its text and puts it on the screen, and on air, and changes it whenever the file is overwritten.
+
+1. Open the **XML FEED** tab beside Graphics.
+2. **Hot folder:** press **Browse** and choose the folder, or type its path and press Enter.
+3. **File name:** the one file that is read, `onair.xml` by default. `.xml` is added if you leave it off. Any other file dropped in the folder, XML or not, is ignored.
+4. **Show after (s):** how long to wait after a new file lands before its text shows, on the big screen and on air. 0 shows it at once. The first file read, and a file read again because you changed the folder, name or Read, show at once.
+5. **Read:** which text.
+   - Empty: all the text in the file, one line per element that has text.
+   - An element name, such as `title`: the text of every element with that name.
+   - An XPath starting with `/`, such as `/news/item[1]/title` or `/news/ticker/@speed`: exactly those.
+6. **Position (top left):** where the text goes, in pixels of the 1920x1080 picture. The top left corner, 0,0, by default. While the tab is open the text, or "XML text shows here" before any file, is drawn on the big screen. You can drag it there too.
+7. **Font, Size, B, I, Lines, Colour:** as for a text graphic.
+8. Press **Add to timeline**. An XML item goes on the **XML** lane under the Graphics lane, at the playhead, for 10 seconds.
+
+On the XML lane, XML items move, trim from either end, fade and delete exactly like graphics, with the same no edit zone rules. Only one shows at a time: a new one stops short of the next, and a move or trim onto another is not taken. Their properties show the timing and fades. Place and look are on the tab, and apply to every XML item.
+
+**Now showing** on the tab shows the text in use, and the line under it says when it was read, or that a new file is waiting.
+
+**When a new file reaches air.** Once a new file is read, and the tab's **Show after** wait has passed:
+- **While live** (Go Live or the playback deck's tidal lock), it goes on air **5 seconds later**, timed by the clock, not a programme delay later. On the timeline it appears 5 seconds ahead of the on-air marker, inside the 10 second no edit zone, and meets the marker on its second. With Show after at 5 s, a file dropped at 10:00:00 is on air at 10:00:10.
+- **With nothing live**, it shows at once, at every playhead.
+- The tab's status line counts down: "On air in 5 s, at 10:00:10." The log says the same (`xml.read`).
+- A new file under an XML item already on air changes it on air the same way. This is allowed inside the no edit zone, because it is not an edit.
+
+A change of place or look on the tab reaches air the same way, 5 seconds later while live. The big screen shows the current place and look at every playhead, so you can see where you are putting it.
+
+**When the file is bad:**
+- One still being written is tried again for a few seconds.
+- One that is not valid XML, or is larger than 4 MB, is logged (`xml.bad`) and the text before it stays on.
+- A file that is deleted leaves the last text on.
+- A file with no text shows nothing.
+
+Files are read with no DTD and no external entities, so a file cannot make Emerald read other files or reach the network.
+
+The folder is watched for the file landing, being overwritten or being renamed into place. A check four times a second backs this up for network folders. Reading happens off the screen's thread, so a slow or lost network folder does not freeze Live Edit.
+
 ### Delete a scene
 
 1. Mark the range and press **Delete Scene**.
@@ -179,6 +259,22 @@ A range that runs into an ingest item, or across other deleted scenes, is refuse
 
 These levels go to air and are heard in the preview. The **MUTE** button and the volume slider affect only this PC's speakers. To remove sound completely, delete the scene, which takes the picture too.
 
+### Listen to an audio pair
+
+A recording with more than one audio pair has a lane for each, named for its channels as in the EDL and on the capture deck: **CH 1-2**, **CH 3-4** and so on.
+
+Choosing a pair is **for the editor's ears only**. Click a lane's name, or double-click in its lane, and the preview plays that pair at once, and keeps playing it until another is clicked. If the preview was stopped, it starts playing. The pair heard is marked **▶** and its waveform is bright; the others are dimmed. Nothing about it goes to air, and it is not saved or undone.
+
+**On air**, every pair the receiver carried goes out on its own SDI channels: CH 1-2 on channels 1-2, which is the default pair a downstream device monitors, CH 3-4 on channels 3-4, and so on. Which pair is heard on air is chosen downstream, on the hardware (router or monitor), not in Emerald. Levels and deleted sound set in Live Edit apply to every pair. Under an inserted item, the item's sound goes out on every pair, so whichever pair the hardware has chosen hears it.
+
+A track added to the recording's files, such as music, can be listened to in the preview. It is not in the delay, so it does not go to air.
+
+The sound lanes draw each continuous run of the recording as one block, and the part still being recorded as another; the files' own boundaries are shown in the infinite view.
+
+From one segment into the next, the preview plays without a break: the next file is opened eight seconds ahead, set going just before this one ends, and put on screen at the join, while the sound runs on from one file into the other. Into and out of an ingest item placed on the timeline (insert, replace, fit to fill) works the same way: the item, or the recording after it, is held ready on its frame, set going just before the change at the speed it plays at, and put on screen at it; the timeline is redrawn a quarter of a second later, out of the picture's way. A preview that stands still is told to play again and logged as `liveedit.stoodstill`.
+
+In the preview, the sound of a recording with several tracks is played by Emerald itself (`PreviewSound`), because Windows would play the last track whatever was chosen. After a click far from where you were, it may be silent for a moment while it is read. The small previews play CH 1-2, from a copy kept in the data folder's `tracks` folder (the newest 12).
+
 ### Use bookmarks
 
 Press **B** or **Bookmark**. The dialog lists the day's bookmarks, with the timecode box already filled in from the playhead. Type a name and press **Add**. To change one, select it, edit it and press **Update**. Bookmarks draw as amber lines, and **Up** and **Down** step between them.
@@ -196,6 +292,14 @@ Place any edits you want ready, then:
 **While live,** every edit ahead of the no edit zone is sent to the transmitter as a new EDL version. The header shows `EDL v4 sent`, then `EDL v4 ✓` when the transmitter has taken it. If it says `NOT ACKNOWLEDGED`, press **Ctrl+Shift+E** to send it again. If an edit is refused, the reason appears in red on the selection line. Undo the change or make it further ahead.
 
 **To end,** press the same button and confirm. The TX goes to black immediately, and nothing else on the timeline airs. Closing the window while live asks first, then does the same.
+
+**Go Live and the playback deck's tidal lock are one transmission.** Only one can be armed or on air at a time, and each window shows the other's and can end it:
+- **In Live Edit:** the playback deck's tidal lock shows on this button with **(Playback)**, for example **■ END LIVE (PLAYBACK)**. Press it and confirm to end it; Go Live can then be used here.
+- **On the playback deck:** Live Edit's Go Live shows in the tidal lock panel as **LIVE EDIT: ARMED**, **LIVE EDIT: ON AIR** and so on, with its delay and TX ports. The arm button becomes **END LIVE EDIT'S AIR**. Press it and confirm to end it; tidal lock can then be armed there.
+
+Either way the TX goes to black, and the log says which window ended it.
+
+Live Edit works the same whichever deck started the air. Its countdown, delay readout, on-air mark and EDL are the same. The delay is read from the transmitter that is running: Live Edit's own for Go Live, or `LiveAir.DelayFrames` for the playback deck's. So inserts and deleted scenes show in the delay either way. Both countdowns read the delay line's `FramesWritten` every tick, and the transmitter also reports filling progress once a second.
 
 ```mermaid
 stateDiagram-v2
@@ -328,6 +432,8 @@ Neither changes anything recorded or on air.
 | Part | Left click | Notes |
 |---|---|---|
 | Ruler | Moves the playhead | Middle-drag pans |
+| GRAPHICS lane | Selects a graphic. Drag the middle to move it, an edge to trim it. | Only there once a graphic is placed |
+| XML lane | Selects an XML item. Drag the middle to move it, an edge to trim it. | Only there once an XML item is placed |
 | INGEST lane | Selects the item and moves the playhead | Refused in the no edit zone. Accepts a drop. |
 | Segments lane | Moves the playhead and shows a details card for the segment or bookmark. A deleted scene is selected with its marks. | Refused in the no edit zone, and the playhead stays put. Accepts a drop. |
 | INGEST AUDIO lane | Picks up that item's sound and moves the playhead | Refused in the no edit zone. Accepts a drop. |
@@ -395,10 +501,11 @@ These work in the go-to box. The Place and Bookmarks boxes use the same rules, b
 |---|---|
 | Board | Boards that have a TX port |
 | TX ports | Tick the ports to send on. A port another transmission holds is greyed out, with its user named. |
+| IP stream only (no SDI) | Go live without the card: air is paced by the computer's clock and goes out as the IP stream alone. Ticking it unticks every port; unticking the last port ticks it. The IP stream is then ticked and cannot be unticked. With no board, it is ticked and is the only choice. |
 | Delay | No delay, 30 s, 1, 2, 5 or 10 min, **from first segment**, or **when first segment is ready**. The last two settle the delay from how much is recorded when the deck hands over. |
 | Insert room | How much the delay may grow from inserts: none to 30 min. Nothing is taken for it until an insert is placed; each second of insert then takes about 16 MB of memory for the rest of the show. The delay readout's tooltip shows the room left and the memory in use. |
 | Summary | The delay, the most it can grow to, about how much disk the buffer needs, and the ports |
-| **Cancel** / **Go Live** | Go Live needs a board and at least one port, and saves these choices for next time |
+| **Cancel** / **Go Live** | Go Live needs a board and at least one port, or IP only and an address under Send to. It saves these choices for next time; the ports are remembered through IP only. |
 
 ### Place ingest media dialog
 
@@ -467,6 +574,8 @@ The lower list is Live Edit's part of the application log. **Clear** empties thi
 | Green waveform | Sound still to air. Amber once aired. Light blue on the ingest sound lane. |
 | Amber shading on the AUDIO lane | Changed level, with its dB |
 | White line on the AUDIO lane | A sound cut |
+| Purple block on the GRAPHICS lane | A picture or text graphic. Dark ramps at the ends are its fades. |
+| Teal block on the XML lane, `XML` and the text's first line | An XML item |
 
 "Conformed" means the transmitter has confirmed this edit as it reached the no edit zone.
 
@@ -493,7 +602,7 @@ The lower list is Live Edit's part of the application log. **Clear** empties thi
 | `Click the audio lane to pick up a piece of sound first` | Click the AUDIO lane, then adjust. |
 | `The marked range runs into an ingest item or a scene cut.` | Delete the scene on either side of the item. |
 | `Cannot go live: ffmpeg was not found` | Install ffmpeg or set its path. See [Installation](09_INSTALLATION_AND_DEPLOYMENT.md). |
-| `No board with a TX port was found.` | Check the card and its driver. |
+| `No board with a TX port was found. Air can go out as the IP stream only.` | Check the card and its driver, or go live IP only. |
 | `... no preview copy beside it` | Export the range again. |
 
 ## Known issues
@@ -507,7 +616,8 @@ These are faults in the current code, not setup mistakes. IDs refer to the [tech
 | A3 | **Fixed in code.** The sound of a placed item was read at the wrong position and stayed in the first moments of the file. The fix is tested through the decoder but has not been heard at the card. | Listen to one placed item on a test output before relying on placed sound. |
 | A2 | Stopping the recording while live freezes the output on a silent frame within about a second, instead of playing out the delay. If the recording stopped before the delay filled, it holds black. | Press **END LIVE** when ready to leave air. |
 | B24 | Losing the source on a delayed feed holds a frozen, silent frame and does not fail. | Watch the output, and press **END LIVE** if needed. |
-| A4 | A source with more than one audio pair corrupts the sound on air. The recording is correct. | Use one pair until this is fixed. |
+| A4 | **Fixed in code.** A source with more than one audio pair corrupted the sound on air. Every pair now goes out on its own channels, CH 1-2 first. Tested without a card; not yet heard at one. | Listen to each pair on a test output before relying on it. |
+| | An export carries the first audio track only. | Use the masters when every track is needed. |
 | B1 | Once an edit is refused as too late, every later edit is refused until it is undone. | Undo the refused change. |
 | B20 | Fixed: inserts placed before Go Live are now checked. One that does not fit is not played, and the recording carries on. | None needed. |
 

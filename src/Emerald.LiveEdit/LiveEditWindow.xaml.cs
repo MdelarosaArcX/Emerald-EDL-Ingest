@@ -399,6 +399,7 @@ public partial class LiveEditWindow : Window
         {
             LoadBookmarks();
             LoadClips();
+            StartXml();
             ShowZoom();
             ShowPosition();
             ApplyLevel();
@@ -424,6 +425,7 @@ public partial class LiveEditWindow : Window
             {
                 MemoryGauges.Register("LiveEdit", "segments on the timeline", () => _placed.Count, "count"),
                 MemoryGauges.Register("LiveEdit", "waveforms kept", () => _waves.Count, "count"),
+                MemoryGauges.Register("LiveEdit", "preview sound held", () => _preview?.Bytes ?? 0, "bytes"),
                 MemoryGauges.Register("LiveEdit", "items placed", () => _overlays.Count, "count"),
                 MemoryGauges.Register("LiveEdit", "media players with a file open", () => Volatile.Read(ref _playersOpen), "count"),
             };
@@ -435,6 +437,11 @@ public partial class LiveEditWindow : Window
         };
 
         Closing += LiveEditWindow_Closing;
+
+        // This window keeps its own copy of the settings: it follows the IP stream's, so a save from
+        // here never puts back what the playback deck has since changed.
+        WebStream.Shared.Configured += OnWebStreamConfigured;
+        Closed += (_, _) => WebStream.Shared.Configured -= OnWebStreamConfigured;
     }
 
 
@@ -458,12 +465,24 @@ public partial class LiveEditWindow : Window
     /// <summary>True while the store is being refreshed, so two never overlap.</summary>
     private bool _listing;
 
+    /// <summary>
+    /// The store as read, kept for the life of the program rather than of this window: opening Live
+    /// Edit again reads only what has changed since, not every file again. Refreshed under its own
+    /// lock, since a refresh started by a window that has since closed may still be running.
+    /// </summary>
+    private static StoreIndex? _kept;
+
     private StoreIndex Store()
     {
         StorePaths paths = MediaLibrary.PathsFor(_settings);
 
-        if (_store is null || _store.Paths != paths)
-            _store = new StoreIndex(paths, MediaProbe.LocateFfprobe(Ffmpeg.Locate(_settings.FfmpegPath)));
+        lock (typeof(StoreIndex))
+        {
+            if (_kept is null || _kept.Paths != paths)
+                _kept = new StoreIndex(paths, MediaProbe.LocateFfprobe(Ffmpeg.Locate(_settings.FfmpegPath)));
+
+            _store = _kept;
+        }
 
         return _store;
     }
@@ -723,7 +742,12 @@ public partial class LiveEditWindow : Window
     /// could have changed and lays out again only when something did. Anything else - opening, a
     /// new day, Refresh - walks every folder and always lays out.
     /// </summary>
-    private void LoadClips(bool onlyIfChanged = false)
+    /// <param name="restOfStore">
+    /// The read of every folder that follows the newest recording's. Without it, the store still not
+    /// read in full would ask for the newest recording again, and again - a loop that redrew the
+    /// timeline without end and left the window unable to take a click.
+    /// </param>
+    private void LoadClips(bool onlyIfChanged = false, bool restOfStore = false)
     {
         if (_listing)
         {
@@ -736,13 +760,20 @@ public partial class LiveEditWindow : Window
         StoreIndex store = Store();
         string folder = store.Paths.Root ?? store.Paths.Low;
 
-        if (!onlyIfChanged) StoreText.Text = $"reading {folder}...";
+        // A store never read in full: the newest recording first - the one being recorded, which is
+        // what the window was opened for - and every other folder straight after, behind it.
+        bool quick = !onlyIfChanged && !restOfStore && !store.ListedInFull;
+
+        if (!onlyIfChanged) StoreText.Text = quick ? $"reading the newest recording in {folder}..." : $"reading {folder}...";
 
         var listing = System.Diagnostics.Stopwatch.StartNew();
 
         // Off this thread: the first refresh of a store opens every file in it, and any refresh is
         // disk, which on this thread is a stall in playback whenever the recorder is busy.
-        Task.Run(() => store.Refresh(full: !onlyIfChanged))
+        Task.Run(() =>
+            {
+                lock (store) return quick ? store.Refresh(newestOnly: true) : store.Refresh(full: !onlyIfChanged);
+            })
             .ContinueWith(t =>
             {
                 _listing = false;
@@ -788,14 +819,14 @@ public partial class LiveEditWindow : Window
                 _rebinding = false;
 
                 StoreText.Text = clips.Count == 0
-                    ? $"No captures yet. Recordings land in {folder}."
-                    : $"{clips.Count} clip{(clips.Count == 1 ? "" : "s")} in {folder}";
+                    ? quick ? $"reading {folder}..." : $"No captures yet. Recordings land in {folder}."
+                    : $"{clips.Count} clip{(clips.Count == 1 ? "" : "s")} in {folder}" + (quick ? " - reading older recordings..." : "");
 
                 // The first, and any that was slow. Every ten seconds otherwise would be noise.
                 if (!_listedOnce || listing.ElapsedMilliseconds > 1000)
                     ActivityLog.Shared.Info(LogSource.App,
                         $"Live Edit listed {clips.Count} clips and laid out {_placed.Count} in " +
-                        $"{listing.ElapsedMilliseconds} ms.",
+                        $"{listing.ElapsedMilliseconds} ms" + (quick ? " (the newest recording first)." : "."),
                         @event: "liveedit.listed", file: folder);
 
                 _listedOnce = true;
@@ -804,6 +835,9 @@ public partial class LiveEditWindow : Window
                     ActivityLog.Shared.Warn(LogSource.App,
                         $"Live Edit could not read the store: {t.Exception?.GetBaseException().Message}",
                         @event: "liveedit.storefailed", file: folder);
+
+                // And now the rest of the store - once, in full.
+                if (quick && !t.IsFaulted) LoadClips(restOfStore: true);
 
             }, TaskScheduler.FromCurrentSynchronizationContext());
     }
@@ -966,6 +1000,23 @@ public partial class LiveEditWindow : Window
 
     private void Refresh_Click(object sender, RoutedEventArgs e)
     {
+        // The XML file read again now, whatever its time says.
+        if (_showingXml)
+        {
+            _xmlStamp = null;
+            _xmlDue = null;
+            _xmlImmediate = true;
+            _xmlError = null;
+            PollXml();
+            return;
+        }
+
+        if (_showingGraphics)
+        {
+            LoadGraphics();
+            return;
+        }
+
         // The list being looked at: on the Ingest tab that is the ingest media, not the capture store.
         if (_showingIngest)
         {
@@ -1016,6 +1067,8 @@ public partial class LiveEditWindow : Window
                 if (overlay.Plan is { } plan)
                     overlay.Plan = plan with { StartFrame = plan.StartFrame + shift };
             }
+
+        ShiftGraphics(shift);
 
         // The sound's levels and cuts keep their moment the same way.
         if (shift != 0)
@@ -1282,6 +1335,10 @@ public partial class LiveEditWindow : Window
 
     private void Seek(long dayFrame)
     {
+        LeaveJoin();
+        _playedOf = null;
+        _closing = null;
+
         _at = Math.Clamp(dayFrame, 0, _dayFrames - 1);
 
         // Does an ingest placement cover this frame? If so it plays instead of the recording,
@@ -1339,8 +1396,8 @@ public partial class LiveEditWindow : Window
 
             PreviewPlaceholder.Text = want is null
                 ? $"Nothing recorded at {Stamp(_at)}"
-                : $"{want.Clip.Name}\n\nstill being recorded - it cannot be played until the " +
-                  $"recorder closes it, about every {RecordingProfile.Label(RecordingProfile.SegmentLengths, _settings.RecordingSegmentSeconds)}";
+                : $"{want.Clip.Name}\n\nstill being recorded, and {WhyNotHeld(on.CapturedFrame)} - it can be played " +
+                  $"once the recorder closes it, about every {RecordingProfile.Label(RecordingProfile.SegmentLengths, _settings.RecordingSegmentSeconds)}";
 
             PreviewPlaceholder.Visibility = Visibility.Visible;
 
@@ -1355,7 +1412,8 @@ public partial class LiveEditWindow : Window
         _wantOffset = want.OffsetOf(on.CapturedFrame);
 
         _seekedCaptured = on.CapturedFrame;
-        _seekedAt = DateTime.UtcNow;
+        _seekedAt = _seekSentAt = DateTime.UtcNow;
+        _playFloor = on.CapturedFrame;
 
         bool swapped = false;
 
@@ -1363,6 +1421,10 @@ public partial class LiveEditWindow : Window
         {
             _loaded = want;
             _open = false;
+
+            // Before the file is in the player, which may be playing: of several tracks it is the
+            // wrong one that would be heard.
+            ApplyLevel();
 
             swapped = Show(new Uri(want.Clip.Path));
             Player.SpeedRatio = 1;
@@ -1378,12 +1440,7 @@ public partial class LiveEditWindow : Window
         // because a Position set against an unopened source is silently thrown away.
         Settle(swapped);
 
-        EnsureVisible(_at);
-        ShowScroll();
-
-        Draw();
-        DrawOnAir();
-        ShowPosition();
+        AfterSeek();
     }
 
     /// <summary>
@@ -1457,12 +1514,7 @@ public partial class LiveEditWindow : Window
 
         Settle(swapped);
 
-        EnsureVisible(_at);
-        ShowScroll();
-
-        Draw();
-        DrawOnAir();
-        ShowPosition();
+        AfterSeek();
     }
 
     // ------------------------------------------------------------------ the standby player
@@ -1481,11 +1533,16 @@ public partial class LiveEditWindow : Window
     /// which is better than starting again, and its MediaOpened then arrives as the screen's own
     /// and is handled as one.
     /// </summary>
-    private bool Show(Uri uri)
+    /// <param name="later">Let go of the one leaving in a moment, not now, where it would hold up the picture.</param>
+    private bool Show(Uri uri, bool later = false)
     {
         if (_standbyUri != uri || _standby.Source is null)
         {
             Player.Source = uri;
+
+            // Parked, it is opened by being told to pause: the first click in a new window showed nothing.
+            if (!_playing) Player.Pause();
+
             return false;
         }
 
@@ -1500,10 +1557,7 @@ public partial class LiveEditWindow : Window
         leaving.Opacity = 0;
 
         // Out of sight first, then stopped - so the stop's black frame is never on screen.
-        leaving.Stop();
-        leaving.Source = null;
-        leaving.IsMuted = true;
-        leaving.SpeedRatio = 1;
+        if (!later) Release(leaving);
 
         _swappedAt = _standbyOffset;
         _standbyUri = null;
@@ -1513,6 +1567,7 @@ public partial class LiveEditWindow : Window
         _seekRetries = 0;
 
         ApplyLevel();
+        if (later) ReleaseLater(leaving);
 
         return true;
     }
@@ -1583,11 +1638,12 @@ public partial class LiveEditWindow : Window
         if (_standbyUri == want.Uri)
         {
             // Already there. Moved only if the frame wanted on the far side changed.
-            if (_standbyReady && _standbyOffset != want.Offset) Park(want.Offset);
+            if (_standbyReady && _standbyOffset != want.Offset) { _rolling = false; Park(want.Offset); }
             else _standbyOffset = want.Offset;
             return;
         }
 
+        _rolling = false;
         _standbyUri = want.Uri;
         _standbyOffset = want.Offset;
         _standbyReady = false;
@@ -1595,6 +1651,14 @@ public partial class LiveEditWindow : Window
         _standby.IsMuted = true;
         _standby.SpeedRatio = 1;
         _standby.Source = want.Uri;
+
+        // A recording's sound read ahead too, for the preview that plays it beside a silent player.
+        if (_placed.FirstOrDefault(p => !p.Pending && new Uri(p.Clip.Path) == want.Uri) is { } segment && TracksOf(segment) > 1)
+            _preview?.Prepare(segment.Clip.Path, TracksOf(segment), want.Offset / (double)_rate);
+
+        // Windows opens nothing until it is told to play or pause. Without this the first file held
+        // ready in a window's life was not, and the first join was a black screen while it opened.
+        _standby.Pause();
     }
 
     /// <summary>
@@ -1624,6 +1688,10 @@ public partial class LiveEditWindow : Window
         {
             cuts.Add(IngestTimeline.RulerFrameOf(loaded.StartFrame, items));
             cuts.Add(IngestTimeline.RulerFrameOf(loaded.EndFrame, items));
+
+            // A capture that dropped a frame leaves one or two between its files, with nothing to open.
+            if (NextSegmentFrom(loaded.EndFrame) is { } after && after.StartFrame > loaded.EndFrame)
+                cuts.Add(IngestTimeline.RulerFrameOf(after.StartFrame, items));
         }
 
         IEnumerable<long> ahead = direction > 0
@@ -1677,6 +1745,7 @@ public partial class LiveEditWindow : Window
     /// <summary>Lets go of whatever the standby holds - a jump elsewhere, a new day, a failure.</summary>
     private void DropStandby()
     {
+        _rolling = false;
         _standby.Stop();
         _standby.Source = null;
         _standbyUri = null;
@@ -1839,6 +1908,9 @@ public partial class LiveEditWindow : Window
 
             bool was = _playing;
 
+            // What comes after already held ready: gone over as the join does it, not opened afresh.
+            if (was && IntoReady(after)) return;
+
             Seek(after);
 
             if (was && (_loaded is not null || _onIngest is not null)) Player.Play();
@@ -1848,6 +1920,9 @@ public partial class LiveEditWindow : Window
         }
 
         if (_loaded is not { } ended) { Pause(); return; }
+
+        // Going over the join the way it always does, for the rare time it was not done before the end.
+        if (EndedIntoNext()) return;
 
         // The end of one segment is the start of the next, mapped onto the ruler so an insert
         // before it does not send the playhead to the wrong place.
@@ -1976,7 +2051,16 @@ public partial class LiveEditWindow : Window
         // frame, a verification retry, the end of a previous play. Re-applying costs nothing and
         // makes "space plays from the indicator" true by construction rather than by assuming
         // nothing interfered.
-        if (_open) ApplyOffset();
+        //
+        // A seek to the playhead, not the last seek's offset over again: that is where the operator
+        // last clicked, so pausing and playing on went back there every time.
+        if (_open && !_held)
+        {
+            Seek(_at);
+
+            // Parked where nothing plays any more - the end of the last segment, say.
+            if (_loaded is null && _onIngest is null && !_held) return;
+        }
 
         // Set here, from where this run actually begins: an out mark behind the playhead is not
         // something this run can reach, so it is not a stop point for it.
@@ -2031,6 +2115,7 @@ public partial class LiveEditWindow : Window
 
         Player.Pause();
         _playing = false;
+        LeaveJoin();
         _stopAt = null;
         PlayButton.Content = "▶";
 
@@ -2056,9 +2141,12 @@ public partial class LiveEditWindow : Window
     /// </summary>
     private void OnTick()
     {
+        ShowGraphicsPreview();
         ShowRecordingView();
         SettleHeld();
         ShowCountdown();
+        FollowTrack();
+        FollowSound();
         FollowAudioLevel();
         FollowIngestSound();
         FollowEdl();
@@ -2150,7 +2238,7 @@ public partial class LiveEditWindow : Window
 
                 // Run off the end of the placement and the recording takes over again, which is
                 // a reload rather than a position change.
-                if (IngestTimeline.At(_at, PlayedItems()).Path != on.Path) Seek(_at);
+                if (IngestTimeline.At(_at, PlayedItems()).Path != on.Path && !RunCutNow()) Seek(_at);
             }
             else Seek(_at);
         }
@@ -2158,7 +2246,7 @@ public partial class LiveEditWindow : Window
         {
             // Through the mapping, so an insert before the playhead is accounted for: the
             // player's position is in captured frames and the ruler is not.
-            long captured = loaded.StartFrame + (long)Math.Round(Player.Position.TotalSeconds * _rate);
+            long captured = loaded.StartFrame + (long)Math.Round(PlayedSeconds() * _rate);
 
             // Just after a seek the player still reports where it was for a moment. Read as the
             // playhead, that put it back where it had come from - at a deleted scene, back in
@@ -2166,14 +2254,38 @@ public partial class LiveEditWindow : Window
             // instead of playing on. So the position is not believed until it has arrived.
             if (_seekedCaptured is { } wanted)
             {
-                if (Math.Abs(captured - wanted) > _rate / 2 && (DateTime.UtcNow - _seekedAt).TotalMilliseconds < 1500)
+                double waited = (DateTime.UtcNow - _seekedAt).TotalSeconds;
+                bool arrived = Math.Abs(captured - wanted) <= _rate / 2;
+
+                // At the top of the file and only as far in as it has had time to play: the position
+                // was dropped, as Windows does when it is set while a file is opening. Sent again,
+                // for longer than a landing is waited for: believed, it put the playhead back at the
+                // start of the segment.
+                bool dropped = !arrived && captured < wanted && Player.Position.TotalSeconds <= waited + 0.5;
+
+                if (dropped && waited < 5 && (DateTime.UtcNow - _seekSentAt).TotalMilliseconds > 400)
+                {
+                    _seekSentAt = DateTime.UtcNow;
+                    Player.Position = TimeSpan.FromSeconds((wanted - loaded.StartFrame) / (double)_rate);
+                }
+
+                if (!arrived && waited < (dropped ? 5 : 1.5))
                 {
                     DrawMarkers();
                     return;
                 }
 
+                // It landed somewhere else for good - media with few keyframes. The playhead is where
+                // the picture is.
+                if (!arrived) _playFloor = captured;
+
                 _seekedCaptured = null;
             }
+
+            // A player lands on the keyframe at or before where it was sent, so for up to half a second
+            // it reads behind that. The playhead waits there rather than going back: playing only goes
+            // forward.
+            captured = Math.Max(captured, _playFloor);
 
             List<IngestItem> items = PlayedItems();
 
@@ -2199,6 +2311,8 @@ public partial class LiveEditWindow : Window
             // keeps playing because it was playing.
             if (at >= to)
             {
+                if (RunCutNow()) return;
+
                 Seek(to);
 
                 if (_playing && (_loaded is not null || _onIngest is not null)) Player.Play();
@@ -2226,8 +2340,11 @@ public partial class LiveEditWindow : Window
 
         if (_chasing) { Chase(); AutoSync(); }
 
-        // The next cut, opened before the playhead gets there.
+        // The next cut, opened before the playhead gets there, and the next segment set going.
         if (_playing) PreloadNext();
+
+        FollowJoin();
+        KeepMoving();
     }
 
     /// <summary>The view start the last redraw was built for, so the scroll can be paced.</summary>
@@ -2503,6 +2620,12 @@ public partial class LiveEditWindow : Window
     /// <summary>The frame of the recording the last seek asked the player for, until it reports being there.</summary>
     private long? _seekedCaptured;
 
+    /// <summary>The frame of the recording playing goes on from, and never back behind. Set by every seek.</summary>
+    private long _playFloor;
+
+    /// <summary>When the player was last told the position of the seek that is landing.</summary>
+    private DateTime _seekSentAt = DateTime.MinValue;
+
     /// <summary>The frame into an ingest item the last seek asked the player for, until it reports being there.</summary>
     private long? _seekedIngest;
     private DateTime _seekedAt = DateTime.MinValue;
@@ -2703,7 +2826,8 @@ public partial class LiveEditWindow : Window
         bool muted = MuteButton.IsChecked == true;
         double level = LevelSlider.Value;
 
-        Player.IsMuted = muted;
+        // Silent while the sound is played beside it (PlaysOwnSound).
+        Player.IsMuted = muted || PlaysOwnSound;
         // At the level set on the sound under the playhead, so the preview sounds as air will.
         Player.Volume = Math.Clamp(level * _previewGain, 0, 1);
 
@@ -3283,6 +3407,12 @@ public partial class LiveEditWindow : Window
 
     private void DeleteSelected()
     {
+        if (SelectedGraphic is { } graphic)
+        {
+            DeleteGraphic(graphic);
+            return;
+        }
+
         if (_selected is not { Plan: { } placed } overlay) return;
 
         // What goes to air can only be changed ahead of the no touch zone. An item that has
@@ -3325,6 +3455,17 @@ public partial class LiveEditWindow : Window
 
     private void ShowLayer()
     {
+        // A block or a piece of sound picked: the graphic lets go. Neither: a graphic picked says so.
+        if (_selected is not null || _audioPiece is not null)
+        {
+            if (_selectedGraphicId is not null) SelectGraphic(null);
+        }
+        else if (SelectedGraphic is not null)
+        {
+            SelectGraphic(_selectedGraphicId);
+            return;
+        }
+
         if (_selected is null && _audioPiece is { } piece)
         {
             ShowAudioPiece(piece);
@@ -4540,6 +4681,7 @@ public partial class LiveEditWindow : Window
         Playhead.Margin = new Thickness(TimelineZoom.XOf(_at, start, span, width) ?? -10, 0, 0, 0);
 
         DrawIngest(width, start, span);
+        DrawGraphics(width, start, span);
         DrawIngestAudio(width, start, span);
         DrawAudio(width, start, span);
     }
@@ -4716,6 +4858,8 @@ public partial class LiveEditWindow : Window
 
     private int _dropRedrawQueued;
 
+    private void OnWebStreamConfigured() => WebStream.Shared.Current.WriteTo(_settings);
+
     private void LiveEditWindow_Closing(object? sender, CancelEventArgs e)
     {
         // The transmission is this window's: the timeline it plays is here. Closing ends it, so
@@ -4780,6 +4924,8 @@ public partial class LiveEditWindow : Window
         _closed = true;
 
         UnwireLive();
+        _graphicsWatcher?.Dispose();
+        StopXml();
         LeaveRecordingView();
         _heldPicture.Dispose();
 
@@ -4798,12 +4944,15 @@ public partial class LiveEditWindow : Window
         SaveBookmarks();
 
         StopMonitor();
+        LeaveJoin();
 
         Player.Stop();
         Player.Close();
         _standby.Stop();
         _standby.Close();
         StopIngestSound();
+        _preview?.Dispose();
+        _preview = null;
     }
 
     // ------------------------------------------------------------- the two media tabs
@@ -4821,19 +4970,36 @@ public partial class LiveEditWindow : Window
     private void Tab_Changed(object sender, RoutedEventArgs e)
     {
         bool ingest = ReferenceEquals(sender, IngestTab);
+        bool graphics = ReferenceEquals(sender, GraphicsTab);
+        bool xml = ReferenceEquals(sender, XmlTab);
 
-        CaptureTab.IsChecked = !ingest;
+        CaptureTab.IsChecked = !ingest && !graphics && !xml;
         IngestTab.IsChecked = ingest;
+        GraphicsTab.IsChecked = graphics;
+        XmlTab.IsChecked = xml;
 
-        if (ingest == _showingIngest) return;
+        if (ingest == _showingIngest && graphics == _showingGraphics && xml == _showingXml) return;
 
         _showingIngest = ingest;
+        _showingGraphics = graphics;
+        _showingXml = xml;
 
-        ClipList.Visibility = ingest ? Visibility.Collapsed : Visibility.Visible;
+        ClipList.Visibility = ingest || graphics || xml ? Visibility.Collapsed : Visibility.Visible;
         IngestPanel.Visibility = ingest ? Visibility.Visible : Visibility.Collapsed;
+        GraphicsPanel.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
+        XmlPanel.Visibility = xml ? Visibility.Visible : Visibility.Collapsed;
         IngestSettingsButton.Visibility = ingest ? Visibility.Visible : Visibility.Collapsed;
+        ImportGraphicsButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
+        AddTextButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
+        AddXmlButton.Visibility = xml ? Visibility.Visible : Visibility.Collapsed;
 
-        if (ingest) LoadIngest(); else LoadClips();
+        // The XML text shown to be placed comes and goes with the tab.
+        ShowGraphicsPreview(force: true);
+
+        if (xml) LoadXmlTab();
+        else if (graphics) LoadGraphics();
+        else if (ingest) LoadIngest();
+        else LoadClips();
     }
 
     /// <summary>
@@ -4845,7 +5011,18 @@ public partial class LiveEditWindow : Window
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
         StorePaths store = MediaLibrary.PathsFor(_settings);
-        string folder = _showingIngest
+
+        if (_showingXml && _settings.XmlHotFolder.Trim().Length == 0)
+        {
+            Refuse("XML FEED - no hot folder is chosen yet. Browse for one first.");
+            return;
+        }
+
+        string folder = _showingXml
+            ? _settings.XmlHotFolder.Trim()
+            : _showingGraphics
+            ? MediaLibrary.GraphicsFolder()
+            : _showingIngest
             ? _ingestFolder is { IsLoose: false } open ? open.Path : IngestLibrary.RootFor(_settings)
             : store.Root ?? store.Low;
 
@@ -5667,7 +5844,13 @@ public partial class LiveEditWindow : Window
 
         try
         {
-            Monitor.Source = new Uri(path);
+            // Asked again when a copy of it has been made, unless something else is there by then.
+            string? shown = _monitoring;
+
+            if (MonitorPathOf(path, () => { if (_monitoring == shown) ShowInMonitor(path, caption, actual); }) is not { } playable)
+                return;
+
+            Monitor.Source = new Uri(playable);
 
             // Paused on the first frame rather than playing: a list selection is a question
             // about what a file is, and audio starting unbidden over a studio monitor is its

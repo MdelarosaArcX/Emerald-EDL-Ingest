@@ -74,6 +74,12 @@ public partial class PlaybackWindow : Window
     /// <summary>The live transmission's state as this deck sees it: off unless this deck armed it.</summary>
     private static LiveAirState LockState => Ours ? LiveAir.Shared.State : LiveAirState.Off;
 
+    /// <summary>
+    /// Live Edit's Go Live is armed or on air. One live transmission at a time, whichever window
+    /// started it: this deck shows it, and can end it, as Live Edit can end this deck's.
+    /// </summary>
+    private static bool LiveEditOnAir => !Ours && LiveAir.Shared.State is not (LiveAirState.Off or LiveAirState.Failed);
+
     private WriteableBitmap? _previewBitmap;
     private string _lastAirRender = "";
 
@@ -184,6 +190,8 @@ public partial class PlaybackWindow : Window
         PipelineState.Shared.Changed += OnPipelineChanged;
         SdiPorts.Shared.Changed += OnPortsChanged;
 
+        InitWebStream();
+
         _clock.Start();
         _loading = false;
 
@@ -233,8 +241,11 @@ public partial class PlaybackWindow : Window
         if (SelectedTxBoard is { } tx) _settings.PlaybackBoardIndex = tx.Index;
         // The whole chosen set, and the first of them in the old single-port field so a downgrade
         // or an older module still finds something sensible there.
-        _settings.PlaybackPorts = string.Join('|', _txPorts.Where(r => r.On).Select(r => r.Name));
+        // None on is IP only: the ports chosen before are kept for when the card is used again.
+        if (_txPorts.Any(r => r.On))
+            _settings.PlaybackPorts = string.Join('|', _txPorts.Where(r => r.On).Select(r => r.Name));
         _settings.PlaybackPort = _txPorts.FirstOrDefault(r => r.On)?.Name ?? _settings.PlaybackPort;
+        _settings.PlaybackIpOnly = _ipOnly;
         _settings.Save();
     }
 
@@ -266,6 +277,7 @@ public partial class PlaybackWindow : Window
 
         _loading = wasLoading;
 
+        _scanned = true;
         PopulateTxPorts();
         PopulatePreviewPorts();
 
@@ -294,6 +306,25 @@ public partial class PlaybackWindow : Window
     private IReadOnlyList<int> ChosenTxPorts =>
         _txPorts.Where(r => r.On).OrderBy(r => r.Index).Select(r => r.Index).ToList();
 
+    /// <summary>The operator chose IP only: no TX port, air goes out as the IP stream alone.</summary>
+    private bool _ipOnly;
+
+    /// <summary>The boards have been looked for at least once, so no TX port means there is none.</summary>
+    private bool _scanned;
+
+    /// <summary>
+    /// Tidal lock goes out as the IP stream only, by the computer's clock: chosen, or no board with
+    /// a TX port to send to.
+    /// </summary>
+    private bool IpOnly => _ipOnly || (_scanned && _txPorts.Count == 0);
+
+    /// <summary>
+    /// The IP stream cannot be switched off: it is the only way air goes out, now or when armed.
+    /// </summary>
+    private bool StreamHeldOn =>
+        IpOnly ||
+        (LiveAir.Shared.State is not (LiveAirState.Off or LiveAirState.Failed) && LiveAir.Shared.Ports.Count == 0);
+
     private void PopulateTxPorts()
     {
         bool wasLoading = _loading;
@@ -319,21 +350,114 @@ public partial class PlaybackWindow : Window
         foreach (ChannelPort port in board?.TxPorts ?? Array.Empty<ChannelPort>())
             _txPorts.Add(new TxPortRow { Port = port, On = wanted.Contains(port.Name) });
 
+        // IP only: no port on.
+        if (_ipOnly)
+            foreach (TxPortRow row in _txPorts) row.On = false;
+
         // Ports available but none chosen: the first, so an operator who never touches this still
         // has a transmitter.
-        if (_txPorts.Count > 0 && _txPorts.All(r => !r.On)) _txPorts[0].On = true;
+        else if (_txPorts.Count > 0 && _txPorts.All(r => !r.On)) _txPorts[0].On = true;
 
         TxPortsEmpty.Visibility = _txPorts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         ShowTxPortSummary();
         ShowPortsOnAir();
+        ShowIpOnly();
 
         _loading = wasLoading;
+    }
+
+    /// <summary>
+    /// The IP only row, and the IP stream held on under it. Switched on here when IP only is what
+    /// the deck will send: nothing else would carry air.
+    /// </summary>
+    private void ShowIpOnly()
+    {
+        bool on = IpOnly;
+
+        IpOnlyToggle.IsChecked = on;
+        IpOnlyToggle.Content = on ? "ON" : "OFF";
+
+        // With no port to go back to, IP only is not a choice.
+        IpOnlyToggle.IsEnabled = _txPorts.Count > 0;
+
+        if (on && _scanned) EnsureStreamOn();
+
+        ShowWebStream();
+    }
+
+    /// <summary>IP only switched on or off.</summary>
+    private void IpOnly_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+
+        bool wasLoading = _loading;
+        _loading = true;
+
+        if (IpOnlyToggle.IsChecked == true)
+        {
+            _ipOnly = true;
+            foreach (TxPortRow row in _txPorts) row.On = false;
+        }
+        else
+        {
+            // Back to the card: the ports chosen before IP only, or the first free one.
+            var wanted = new HashSet<string>((_settings.PlaybackPorts ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries),
+                                             StringComparer.OrdinalIgnoreCase);
+
+            foreach (TxPortRow row in _txPorts.Where(r => r.CanToggle && wanted.Contains(r.Name))) row.On = true;
+
+            if (!_txPorts.Any(r => r.On) && _txPorts.FirstOrDefault(r => r.CanToggle) is { } free) free.On = true;
+
+            _ipOnly = !_txPorts.Any(r => r.On);
+        }
+
+        _loading = wasLoading;
+
+        _settings.PlaybackIpOnly = _ipOnly;
+        if (!_ipOnly) _settings.PlaybackPorts = string.Join('|', _txPorts.Where(r => r.On).Select(r => r.Name));
+        _settings.Save();
+
+        ShowTxPortSummary();
+        ShowIpOnly();
+
+        bool live = _delayTx is not null;
+
+        Log((_ipOnly
+                ? "IP only: tidal lock goes out as the IP stream alone, no SDI."
+                : $"TX ports set to {string.Join(", ", ChosenTxPorts.Select(c => $"TX{c}"))}.") +
+            (live ? " What is on air keeps the output it started with - re-arm to change it." : ""),
+            live ? Level.Warn : Level.Info);
+    }
+
+    /// <summary>Switches the IP stream on, when IP only needs it and it is off.</summary>
+    private void EnsureStreamOn()
+    {
+        if (WebStream.Shared.Current.Enabled) return;
+
+        WebStream.Shared.Current.WriteTo(_settings);
+        _settings.WebStreamEnabled = true;
+        _settings.Save();
+
+        ActivityLog.Shared.Info(LogSource.Playback,
+            $"IP STREAM switched on for IP only: air goes to {IpSource.Mask(_settings.WebStreamUrl)} alone, no SDI.",
+            @event: "webstream.switched");
+
+        WebStream.Shared.Configure(WebStreamSettings.From(_settings));
     }
 
     private void ShowTxPortSummary()
     {
         BoardInfo? board = SelectedTxBoard;
+
+        if (IpOnly)
+        {
+            TxInfoText.Text = board is null or { TxCount: 0 }
+                ? "No TX port - tidal lock goes out as the IP stream only, by the computer's clock."
+                : "IP only - no SDI. Tidal lock goes out as the IP stream alone, by the computer's clock.";
+            TxInfoText.Foreground = Brush("IpDim");
+            return;
+        }
 
         TxInfoText.Text = board is null
             ? "No board selected."
@@ -416,13 +540,18 @@ public partial class PlaybackWindow : Window
     {
         if (_loading) return;
 
-        ShowTxPortSummary();
+        // The last port switched off is IP only; a port switched on is the card again.
+        _ipOnly = ChosenTxPorts.Count == 0;
 
-        _settings.PlaybackPorts = string.Join('|', _txPorts.Where(r => r.On).Select(r => r.Name));
+        ShowTxPortSummary();
+        ShowIpOnly();
+
+        if (!_ipOnly) _settings.PlaybackPorts = string.Join('|', _txPorts.Where(r => r.On).Select(r => r.Name));
+        _settings.PlaybackIpOnly = _ipOnly;
         _settings.Save();
 
         string chosen = ChosenTxPorts.Count == 0
-            ? "none"
+            ? "none - IP only, air goes out as the IP stream alone"
             : string.Join(", ", ChosenTxPorts.Select(c => $"TX{c}"));
 
         bool live = _delayTx is not null;
@@ -460,6 +589,87 @@ public partial class PlaybackWindow : Window
     }
 
     private async void Rescan_Click(object sender, RoutedEventArgs e) => await ScanBoardsAsync();
+
+    // ------------------------------------------------------------------ IP stream of air
+
+    private void InitWebStream()
+    {
+        _ipOnly = _settings.PlaybackIpOnly;
+        WebStreamUrlBox.Text = _settings.WebStreamUrl;
+        WebStream.Shared.Changed += OnWebStreamChanged;
+        WebStream.Shared.Configured += OnWebStreamChanged;
+        Closed += (_, _) =>
+        {
+            WebStream.Shared.Changed -= OnWebStreamChanged;
+            WebStream.Shared.Configured -= OnWebStreamChanged;
+        };
+        ShowWebStream();
+    }
+
+    private void OnWebStreamChanged() => Dispatcher.BeginInvoke(ShowWebStream);
+
+    private void ShowWebStream()
+    {
+        // From the stream itself: Live Edit's Go Live can switch it too.
+        bool on = WebStream.Shared.Current.Enabled;
+        if (!WebStreamUrlBox.IsKeyboardFocusWithin) WebStreamUrlBox.Text = WebStream.Shared.Current.Url;
+
+        WebStreamToggle.IsChecked = on;
+        WebStreamToggle.Content = on ? "ON" : "OFF";
+
+        // IP only: the stream is how air goes out, so it is not switched off from here.
+        bool held = StreamHeldOn;
+        WebStreamToggle.IsEnabled = !held || !on;
+        WebStreamToggle.ToolTip = held
+            ? "On, and held on: with IP only there is no TX port, and the IP stream is the only way air goes out."
+            : "Send what is on air to the network too, for phones and browsers";
+
+        (string webRtc, string hls) = _settings.WebStreamViewers;
+        WebStreamViewerBox.Text = $"{webRtc}\n{hls}";
+
+        WebStreamStateText.Text = on
+            ? WebStream.Shared.State + (WebStream.Shared.Dropped > 0 ? $" - {WebStream.Shared.Dropped} frame(s) let go" : "") +
+              (held ? " - IP only, no SDI" : "")
+            : "off - air goes to the card only";
+    }
+
+    private void WebStreamToggle_Click(object sender, RoutedEventArgs e)
+    {
+        // Held on for IP only: switching it off would leave air going nowhere.
+        if (StreamHeldOn && WebStreamToggle.IsChecked != true)
+        {
+            Log("The IP stream stays on: with IP only it is the only way air goes out. Switch a TX port on first.", Level.Warn);
+            ShowWebStream();
+            return;
+        }
+
+        _settings.WebStreamEnabled = WebStreamToggle.IsChecked == true;
+        _settings.Save();
+
+        ActivityLog.Shared.Info(LogSource.Playback,
+            _settings.WebStreamEnabled
+                ? $"IP STREAM switched on: air goes to {IpSource.Mask(_settings.WebStreamUrl)} as well as the card."
+                : "IP STREAM switched off: air goes to the card only.",
+            @event: "webstream.switched");
+
+        App.ApplyWebStream();
+        ShowWebStream();
+    }
+
+    private void WebStreamUrl_LostFocus(object sender, RoutedEventArgs e)
+    {
+        string url = WebStreamUrlBox.Text.Trim();
+        if (url == _settings.WebStreamUrl) return;
+
+        _settings.WebStreamUrl = url;
+        _settings.Save();
+
+        ActivityLog.Shared.Info(LogSource.Playback, $"IP STREAM address set to {IpSource.Mask(url)}.",
+                                @event: "webstream.address");
+
+        App.ApplyWebStream();
+        ShowWebStream();
+    }
 
     private void TxBoard_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -631,18 +841,31 @@ public partial class PlaybackWindow : Window
         // ChosenTxPorts, and that is what a transmitter is actually handed.
         port = _txPorts.FirstOrDefault(r => r.On)?.Port;
 
+        if (_playout?.FfmpegPath is null)
+        {
+            Log("ffmpeg was not found, so nothing can be decoded for the transmitter.", Level.Error);
+            return false;
+        }
+
+        // IP only: no board or port, only somewhere to send the IP stream.
+        if (IpOnly)
+        {
+            if (string.IsNullOrWhiteSpace(WebStream.Shared.Current.Url))
+            {
+                Log("IP only, but the IP stream has no address to send to - fill in Send to.", Level.Warn);
+                return false;
+            }
+
+            EnsureStreamOn();
+            return true;
+        }
+
         if (board is null) { Log("No transmit board is selected.", Level.Warn); return false; }
         if (board.TxCount == 0) { Log($"{board.Model} has no TX channels.", Level.Warn); return false; }
 
         if (port is null)
         {
-            Log("No TX port is switched on - switch at least one on to transmit.", Level.Warn);
-            return false;
-        }
-
-        if (_playout?.FfmpegPath is null)
-        {
-            Log("ffmpeg was not found, so nothing can be decoded for the transmitter.", Level.Error);
+            Log("No TX port is switched on - switch at least one on to transmit, or IP only.", Level.Warn);
             return false;
         }
 
@@ -651,6 +874,24 @@ public partial class PlaybackWindow : Window
 
     private async void Arm_Click(object sender, RoutedEventArgs e)
     {
+        // Live Edit's Go Live is the transmission: ended from here as it would be there.
+        if (LiveEditOnAir)
+        {
+            bool onAir = LiveAir.Shared.State is LiveAirState.OnAir or LiveAirState.Draining;
+
+            if (MessageBox.Show(this,
+                    (onAir ? "Live Edit is ON AIR with Go Live." : "Live Edit's Go Live is armed.") +
+                    "\n\nEnd it from here? The TX goes to black and nothing more of Live Edit's timeline goes to air. " +
+                    "Tidal lock can then be armed here.",
+                    "End Live Edit's air", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+                return;
+
+            LiveAir.Shared.Stop("Live Edit's Go Live ended from the playback deck.");
+            Show("Live Edit's Go Live ended.", Level.Warn);
+            Log("Live Edit's Go Live was ended from the playback deck. Tidal lock can be armed now.", Level.Warn);
+            return;
+        }
+
         if (LockState is not (LiveAirState.Off or LiveAirState.Failed))
         {
             // Said and drawn before the card is let go of, not after: the release can take as
@@ -678,12 +919,14 @@ public partial class PlaybackWindow : Window
         // a deleted scene, a dropped ingest item, a level - reaches this transmitter. The headroom
         // is the room inserts have to grow the delay into, as Go Live last chose it.
         _lastDelayStatus = null;
+        bool ipOnly = IpOnly;
         LiveAir.Shared.Arm(SelectedDelay, TimeSpan.FromSeconds(Math.Max(0, _settings.LiveHeadroomSeconds)),
-                           board!.Index, ChosenTxPorts, SelectedStart, LiveAirOwner.Playback);
+                           board?.Index ?? _settings.PlaybackBoardIndex, ipOnly ? Array.Empty<int>() : ChosenTxPorts,
+                           SelectedStart, LiveAirOwner.Playback);
 
         // Said plainly, because arming on its own transmits nothing and the next step is in
         // the other window - which is exactly the thing an operator would wait in vain for.
-        Log($"Tidal lock armed on {port!.Name} of board {board!.Index}, " +
+        Log($"Tidal lock armed on {(ipOnly ? "the IP stream only (no SDI)" : $"{port!.Name} of board {board!.Index}")}, " +
             $"{TidalLock.DescribeStart(SelectedStart, SelectedDelay)}.", Level.Ok);
         Log("Nothing goes to air yet. Press Record on the capture deck to start the countdown.",
             Level.Warn);
@@ -692,6 +935,9 @@ public partial class PlaybackWindow : Window
     private void OnTidalLockChanged(LiveAir lockState) => Dispatcher.BeginInvoke(() =>
     {
         RenderTidalLock();
+
+        // IP only on air, from either window: the IP stream is held on while it lasts.
+        ShowWebStream();
 
         // Go Live from Live Edit is that window's business; only this deck's own lock is acted on.
         if (lockState.Owner != LiveAirOwner.Playback)
@@ -757,7 +1003,9 @@ public partial class PlaybackWindow : Window
 
         // The ports chosen when it was armed, carrying the one delayed picture. They are fixed for
         // the life of this transmitter: a card does not grow another output under a running one.
-        IReadOnlyList<int> ports = lockState.Ports.Count > 0 ? lockState.Ports : ChosenTxPorts;
+        // None is IP only, armed that way: the IP stream alone, which must be on.
+        IReadOnlyList<int> ports = lockState.Ports;
+        if (ports.Count == 0) EnsureStreamOn();
 
         try
         {
@@ -765,7 +1013,7 @@ public partial class PlaybackWindow : Window
             // from LiveAir every frame, so an edit made in Live Edit reaches air while this runs.
             _delayTx = new LiveAirTransmitter(lockState.BoardIndex, ports, line, lockState.Delay,
                                               _playout!.FfmpegPath!, LiveAir.Shared.CuesForAir,
-                                              () => LiveAir.Shared.AudioEdits);
+                                              () => LiveAir.Shared.AudioEdits, () => LiveAir.Shared.Graphics);
         }
         catch (DelayLineException ex)
         {
@@ -779,8 +1027,11 @@ public partial class PlaybackWindow : Window
         _delayTx.Status += OnDelayStatus;
         _delayTx.Start();
 
-        Log($"Delaying {line.Width}x{line.Height}{line.FrameRate} to {port!.Name} on board " +
-            $"{board!.Index}, {TidalLock.Describe(lockState.Delay)} behind, with Live Edit's timeline " +
+        Log($"Delaying {line.Width}x{line.Height}{line.FrameRate} to " +
+            (ports.Count == 0
+                ? "the IP stream only (no SDI)"
+                : $"{string.Join(", ", ports.Select(p => $"TX{p}"))} on board {lockState.BoardIndex}") +
+            $", {TidalLock.Describe(lockState.Delay)} behind, with Live Edit's timeline " +
             $"played into it. Ring: {line.SlotCount} frames at {line.Path}.", Level.Ok);
     }
 
@@ -857,13 +1108,26 @@ public partial class PlaybackWindow : Window
             _ => ("OFF", "IpMuted"),
         };
 
+        // Live Edit's Go Live, shown as what it is: the transmission on air, started in the other window.
+        if (LiveEditOnAir)
+            (label, brush) = lockState.State switch
+            {
+                LiveAirState.Armed => ("LIVE EDIT: ARMED", "Warn"),
+                LiveAirState.CountingDown => ("LIVE EDIT: COUNTING DOWN", "IpTeal"),
+                LiveAirState.OnAir => ("LIVE EDIT: ON AIR", "Ok"),
+                LiveAirState.Draining => ("LIVE EDIT: DRAINING", "IpTeal"),
+                _ => (label, brush),
+            };
+
         LockDot.Fill = Brush(brush);
         LockStateText.Text = label;
         LockStateText.Foreground = Brush(brush);
         LockDetailText.Text = Ours
             ? lockState.Detail
-            : lockState.Active || lockState.State == LiveAirState.Armed
-                ? "Live Edit is live with Go Live - tidal lock here is unavailable until it ends."
+            : LiveEditOnAir
+                ? $"Started with Go Live in Live Edit, {TidalLock.Describe(lockState.Delay)} delay" +
+                  (lockState.Ports.Count > 0 ? $", out of {string.Join(", ", lockState.Ports.Select(p => $"TX{p}"))}" : ", IP stream only (no SDI)") +
+                  ". End it here with the button below, or in Live Edit."
                 : "";
 
         // Failed counts as off for the button: there is nothing to disarm, only to arm again.
@@ -889,6 +1153,13 @@ public partial class PlaybackWindow : Window
             : start == DelayStart.FromFirstSegment
                 ? "3.  On air from the first segment"
                 : "3.  On air from the first segment, once it is recorded";
+
+        // One button for whichever is live: this deck's lock, or Live Edit's Go Live to end.
+        if (LiveEditOnAir)
+        {
+            ArmButton.Content = "END LIVE EDIT'S AIR";
+            DelayBox.IsEnabled = false;
+        }
 
         Step1Text.Foreground = Brush(off ? "IpMint" : "IpDim");
         Step2Text.Foreground = Brush(state == LiveAirState.Armed ? "IpMint" : "IpDim");
@@ -1042,7 +1313,11 @@ public partial class PlaybackWindow : Window
                 int lineRate = Math.Max(1, lockState.Line?.FrameRate ?? 25);
                 long target = _lastDelayStatus?.Target ?? _delayTx?.TargetFrames
                               ?? (long)Math.Ceiling(lockState.Delay.TotalSeconds * lineRate);
-                long buffered = Math.Min(target, _lastDelayStatus?.Buffered ?? 0);
+                // Read from the line itself, as Live Edit's countdown does, so it moves every tick
+                // and not only when the transmitter reports; the report is the fallback.
+                long buffered = Math.Min(target, lockState.Line is DelayLine filling
+                    ? filling.FramesWritten
+                    : _lastDelayStatus?.Buffered ?? 0);
                 TimeSpan left = TimeSpan.FromSeconds(Math.Ceiling(Math.Max(0, target - buffered) / (double)lineRate));
 
                 LockPanel.Visibility = Visibility.Visible;

@@ -5,7 +5,7 @@ namespace Emerald.LiveEdit;
 
 /// <summary>
 /// Undo and redo for the timeline's edits: what is placed on the ingest lanes and its levels,
-/// deleted scenes, levels, and the audio lane's cuts and levels.
+/// deleted scenes, levels, and the audio lanes' cuts, levels and choice of track.
 ///
 /// Each edit records the whole edit state as it was before it - small, a list of placements and
 /// levels - and undo puts that back. Whole states rather than inverse operations, because an
@@ -27,7 +27,8 @@ public partial class LiveEditWindow
         string What,
         OverlayState[] Overlays,
         IReadOnlyList<AudioEdit> Audio,
-        long[] AudioCuts);
+        long[] AudioCuts,
+        IReadOnlyList<GraphicItem> Graphics);
 
     private readonly List<EditState> _undo = new();
     private readonly List<EditState> _redo = new();
@@ -43,7 +44,8 @@ public partial class LiveEditWindow
         what,
         _overlays.Select(o => new OverlayState(o, o.StartFrame, o.GainDb, o.Plan)).ToArray(),
         _audioEdits,
-        _audioCuts.ToArray());
+        _audioCuts.ToArray(),
+        _graphicItems.ToList());
 
     /// <summary>
     /// Called by every edit just before it changes anything - after it has passed its checks, so
@@ -165,6 +167,13 @@ public partial class LiveEditWindow
             if (overlay.Plan is { } plan && !target.Overlays.Any(s => ReferenceEquals(s.Overlay, overlay)))
                 Consider(overlay, plan);
 
+        // Graphics are on the ruler already: the earliest frame any of them changes air.
+        foreach (string id in target.Graphics.Select(g => g.Id).Union(_graphicItems.Select(g => g.Id)))
+        {
+            if (GraphicChange(_graphicItems.FirstOrDefault(g => g.Id == id), target.Graphics.FirstOrDefault(g => g.Id == id)) is { } changed)
+                earliest = earliest is { } e ? Math.Min(e, changed) : changed;
+        }
+
         if (AudioEdits.FirstDifference(_audioEdits, target.Audio) is { } frame)
         {
             long at = RulerOf(frame);
@@ -187,6 +196,10 @@ public partial class LiveEditWindow
         }
 
         _audioEdits = state.Audio;
+        _graphicItems = state.Graphics.ToList();
+        if (SelectedGraphic is null) _selectedGraphicId = null;
+        ShowGraphicProps();
+        ShowGraphicsPreview(force: true);
         _audioCuts.Clear();
         _audioCuts.UnionWith(state.AudioCuts);
 

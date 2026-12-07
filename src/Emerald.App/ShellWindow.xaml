@@ -527,7 +527,7 @@
                                                              GroupName="AudioPair"
                                                              IsChecked="{Binding Listening, Mode=TwoWay}"
                                                              Checked="AudioPair_Checked"
-                                                             ToolTip="{Binding ChannelLabel}"/>
+                                                             ToolTip="Hear these two channels on this PC. Every pair marked REC is in the recording."/>
 
                                                 <!-- In the file. Not the same as being on the
                                                      wire: the channel count is settled when the
@@ -823,18 +823,50 @@
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
 
-                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Board"
-                                               Style="{StaticResource IpLabel}"/>
-                                    <ComboBox x:Name="BoardBox" Grid.Row="0" Grid.Column="1"
-                                              Style="{StaticResource IpMiniCombo}" Tag="no boards found"
-                                              SelectionChanged="BoardBox_SelectionChanged"
-                                              ToolTip="DELTACAST board the receiver is on"/>
+                                    <!-- The SDI card, as always and by default, or an IP stream
+                                         (OBS, a phone, Twitch). Chosen before recording. -->
+                                    <Grid Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="84"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
 
-                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="RX Port"
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Input"
+                                                   Style="{StaticResource IpLabel}"/>
+                                        <ComboBox x:Name="InputBox" Grid.Row="0" Grid.Column="1"
+                                                  Style="{StaticResource IpMiniCombo}"
+                                                  SelectionChanged="InputBox_SelectionChanged"
+                                                  ToolTip="Record from the SDI card (the default) or from an IP stream">
+                                            <ComboBoxItem Content="SDI card" Tag="sdi"/>
+                                            <ComboBoxItem Content="IP stream" Tag="ip"/>
+                                        </ComboBox>
+
+                                        <TextBlock x:Name="BoardLabel" Grid.Row="1" Grid.Column="0" Text="Board"
+                                                   Style="{StaticResource IpLabel}" Margin="0,3,8,0"/>
+                                        <ComboBox x:Name="BoardBox" Grid.Row="1" Grid.Column="1" Margin="0,3,0,0"
+                                                  Style="{StaticResource IpMiniCombo}" Tag="no boards found"
+                                                  SelectionChanged="BoardBox_SelectionChanged"
+                                                  ToolTip="DELTACAST board the receiver is on"/>
+
+                                        <TextBlock x:Name="IpUrlLabel" Grid.Row="2" Grid.Column="0" Text="Stream URL"
+                                                   Style="{StaticResource IpLabel}" Margin="0,3,8,0" Visibility="Collapsed"/>
+                                        <TextBox x:Name="IpUrlBox" Grid.Row="2" Grid.Column="1" Margin="0,3,0,0"
+                                                 Style="{StaticResource IpMiniTextBox}" Visibility="Collapsed"
+                                                 LostFocus="IpUrlBox_LostFocus"
+                                                 ToolTip="rtsp://server:8554/live (from MediaMTX), srt://..., rtmp://..., https://....m3u8, or twitch:channel"/>
+                                    </Grid>
+
+                                    <TextBlock x:Name="PortLabel" Grid.Row="1" Grid.Column="0" Text="RX Port"
                                                Style="{StaticResource IpLabel}" Margin="0,3,8,0"/>
-                                    <Grid Grid.Row="1" Grid.Column="1" Margin="0,3,0,0">
+                                    <Grid x:Name="PortRow" Grid.Row="1" Grid.Column="1" Margin="0,3,0,0">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="4"/>
@@ -1069,6 +1101,16 @@
                                               Width="126" HorizontalAlignment="Left" VerticalAlignment="Top"
                                               SelectionChanged="DelayReady_Changed"
                                               ToolTip="On keeps the last minutes of the recording in a delay ring, about 6 GB of RAM a minute, so tidal lock and Go Live go to air as soon as they are armed. Off uses none of that until something is armed, but air is black while the delay fills, and Live Edit cannot show the newest frames from the ring until then. Takes effect on the next recording."/>
+
+                                    <!-- The most memory the delay may take, ring and inserts together. -->
+                                    <TextBlock Grid.Row="16" Grid.Column="0" Text="Delay&#x0a;RAM"
+                                               Style="{StaticResource IpLabel}" Margin="0,3,8,0"
+                                               VerticalAlignment="Top"/>
+                                    <ComboBox x:Name="DelayRamCombo" Grid.Row="16" Grid.Column="1"
+                                              Style="{StaticResource IpMiniCombo}" Margin="0,3,0,0"
+                                              Width="126" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                              SelectionChanged="DelayRam_Changed"
+                                              ToolTip="The most memory the delay may take: its ring of raw frames (about 6 GB a minute of delay at 1080p25) and what inserts add to it, together. The rest is kept for the recorder, Live Edit and Windows. A delay that does not fit under it is held on disk instead. Inserts stop growing the delay at the limit. Takes effect on the next recording; inserts at once."/>
                                 </Grid>
                             </StackPanel>
                         </Border>

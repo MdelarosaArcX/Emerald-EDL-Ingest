@@ -141,6 +141,8 @@ A frame's route has two independent branches: the encoder (to files) and the rin
 
 ## 4. Frontend to backend communication
 
+IP streams in and out are optional and go through ffmpeg child processes and MediaMTX, a separate program. Inside Emerald, an IP input stands in for the card's receiver behind `ICaptureInput`, and the IP stream of air is a wrapper on `ISdiOutput` (`AirOutputs`, `WebStreamTap`). See [IP streams, in and out](05_MEDIA_PROCESSING.md#ip-streams-in-and-out).
+
 There is no network boundary between the UI and the engines. Windows call engine methods directly and subscribe to C# events. Handlers raised on engine threads must marshal to the UI thread with `Dispatcher.BeginInvoke`.
 
 The only real client-server boundary is the optional monitoring web page.
@@ -175,7 +177,7 @@ Marshalling is by convention, not enforced. Every event handler that touches a c
 | `ResourceSampler.Shared` | Last 10 minutes of CPU, RAM, GPU and disk samples | Its own thread | Monitor, server |
 | `TimecodeLink.Service` | Station clock | HTTP poll | All decks |
 | `TidalLock.Shared` | Tidal state | Shell, Playback | Shell, Playback, Monitor, Live Edit, server |
-| `LiveAir.Shared` | Live Edit state, cues, levels, position | Shell, Live Edit, transmitter | Same |
+| `LiveAir.Shared` | Live Edit state, cues, levels, graphics, position | Shell, Live Edit, transmitter | Same |
 | `PipelineState.Shared` | Stage status, frame ledgers, on-air time | Shell, EDL, Ingest controller, `SdiCapture`, `DelayTransmitter` | Monitor, Playback, Live Edit, server (the Monitors through `PlantStatus`, with `TidalLock` and `LiveAir`) |
 | `SdiPorts.Shared` | Advisory TX ownership | Engines | Playback, `GoLiveDialog` |
 | `RecordingPicture.Shared` | Newest preview frame, ready ring | Shell | Live Edit |

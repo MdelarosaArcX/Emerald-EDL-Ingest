@@ -149,6 +149,7 @@ There is no delete code, so the database grows with history. Removing a finished
 | `captureBoardIndex`, `capturePort` | 0, `RX0` | Capture input |
 | `playbackBoardIndex`, `playbackPort` | 0, `TX0` | Playback output |
 | `playbackPorts` | empty | All TX port names, `|` separated |
+| `playbackIpOnly` | false | Tidal lock goes out as the IP stream only, no TX port. `playbackPorts` keeps the ports for when the card is used again. |
 | `startTimecode`, `som`, `eom`, `postPlay`, `mediaSource` | `00:00:00:00`, empty, empty, `blackScreen`, empty | Last EDL fields. `postPlay` is `blackScreen` or `freezeLastFrame`. |
 | `ffmpegPath` | empty | Override. Otherwise beside the app, `PATH`, `C:\ffmpeg\bin`, `C:\Program Files\ffmpeg\bin`. |
 | `captureFolder` | empty | The one store of the old layout, `high` and `low` inside it. Still read: a high-res or low-res folder left empty is its folder in here. Empty means the default store. |
@@ -162,6 +163,12 @@ There is no delete code, so the database grows with history. Removing a finished
 | `recordingSegmentSeconds`, `recordingSegmentChosen` | 30, false | Proxy segment length. The master is always 5 minutes and is not affected. |
 | `recordingGpuProxy` | true | Auto: encode the proxy on an NVIDIA or Intel card if one works, otherwise on the CPU. False is CPU only. |
 | `liveBoardIndex`, `livePorts`, `liveDelaySeconds`, `liveDelayStart`, `liveHeadroomSeconds` | 0, empty, 120, 0, 300 | Last Go Live. `liveDelayStart` is a number: 0 Fixed, 1 FromFirstSegment, 2 WhenFirstSegmentReady. |
+| `liveIpOnly` | false | Go Live last went out as the IP stream only, no TX port. `livePorts` keeps the ports. |
+| `xmlHotFolder`, `xmlFileName` | empty, `onair.xml` | Live Edit's XML FEED tab: the folder watched, and the only file in it that is read |
+| `xmlRefreshSeconds` | 0 | Seconds from a new XML file landing to its text showing |
+| `xmlSelect` | empty | Which text: empty for all, an element name, or an XPath starting with `/` |
+| `xmlX`, `xmlY` | 0, 0 | Top left of the XML text on the 1920x1080 picture |
+| `xmlFont`, `xmlFontSize`, `xmlBold`, `xmlItalic`, `xmlColor`, `xmlAlign` | Segoe UI, 48, true, false, `#FFFFFF`, 0 | The XML text's look. `xmlAlign`: 0 left, 1 centred, 2 right. |
 | `delayReadyRevisited` | false | Set when `Migrate` has turned `keepDelayReady` on once. |
 | `keepDelayReady` | true | Keep a ring filling while recording, about 6 GB a minute at 1080p25 written to the ring file. About 4 s of it stays in memory (a few hundred MB), plus up to 15 s for a reader close behind the writer; the rest is written ahead to the ring file. Set from **Delay ready** on the Capture deck, and applies from the next recording. Turned on once for every existing install by `Migrate` (`delayReadyRevisited`); turning it off afterwards is kept. Off means no ring until something is armed, and air is black while the delay fills. |
 | `softwareRendering` | false | WPF software mode |
@@ -257,8 +264,13 @@ The EDL window's own capture folder box is unchanged: one folder, `high` and `lo
 
 **The delay is held in RAM, and on disk only when RAM cannot hold it** (`DelayLine.Create`, decided once as the line opens; a delay on air is never moved).
 
-- **In RAM**, when memory can hold the delay and a 7 s guard, leaving 6 GB free. Raw 1080p25 is 104.5 MB/s, so 120 s is 12.4 GB; that and no more is taken (`delay.memory`). The RAM is locked where Windows allows it (`delay.memoryunlocked` if not). Nothing goes to the disk. The file is still made, sparse and empty, and its drive needs 4 GB free.
+- **In RAM**, when memory can hold the delay and a 7 s guard, leaving 6 GB free, and the delay's memory limit allows it (below). Raw 1080p25 is 104.5 MB/s, so 120 s is 12.4 GB; that and no more is taken (`delay.memory`). The RAM is locked where Windows allows it (`delay.memoryunlocked` if not). Nothing goes to the disk. The file is still made, sparse and empty, and its drive needs 4 GB free.
 - **On disk** (`DelayLine.IsDirect`, `delay.ondisk`), in the delay path (`tidalLockRingFolder`), when memory cannot hold the delay or another line has it. Read and written directly, past the Windows cache, with a 3 s write queue and 3 s read ahead of the transmitter. A drive that stalls for longer than that loses frames.
+
+**The delay's memory limit** (capture deck, **Delay RAM**; `delayRamLimitGb`, `DelayLine.MemoryLimit`). The most RAM the delay takes in all: the raw ring and what inserts add, compressed, together. **Auto** (the default) is half of the machine's memory, 16 GB on a 32 GB machine; 8 to 48 GB can be chosen.
+- A delay whose ring and guard do not fit under it is held on disk instead, and the log says so (`delay.memoryshort`): raise the limit or shorten the delay. On the ring it takes effect from the next recording.
+- Inserts stop growing the delay at the limit: Live Edit is offered no more insert room than it leaves (`RoomFrames`), and a frame that would go past it is lost rather than taken (`delay.overflowlost`). This takes effect at once.
+- The rest of the memory is for the recorder's encoders, Live Edit, the IP streams and Windows. On 2 December nothing kept it for them: memory ran out, and both the recording's encoder and the IP input's reader failed with "Cannot allocate memory". The cause that day was the IP stream of air (see [Media processing](05_MEDIA_PROCESSING.md), IP stream of air), but the limit keeps the delay from ever being the cause.
 
 **Inserts take memory as they need it** (`DelayOverflow`). An insert makes the delay longer for the rest of the transmission. The part it adds is compressed to DNxHD 145 as it leaves the raw ring, kept in memory taken a second at a time (about 16 MB for each second of insert), decoded a second ahead of air, and given back when air has passed it or the transmission ends. The delay itself stays raw and untouched until an insert is placed; from then on the recording goes to air through that one compression.
 

@@ -286,11 +286,62 @@
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
+                                <!-- No TX port: tidal lock goes out as the IP stream alone, by
+                                     the computer's clock. The IP stream is then held on. -->
+                                <Grid Margin="0,0,0,3"
+                                      ToolTip="Tidal lock without the card: air is paced by the computer's clock and goes out as the IP stream only. The IP stream is switched on and stays on.">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="IP" VerticalAlignment="Center" Width="38"
+                                               FontFamily="Consolas" FontSize="11.5" FontWeight="Bold"
+                                               Foreground="{StaticResource IpText}"/>
+                                    <ToggleButton x:Name="IpOnlyToggle" Grid.Column="1" Width="46" Height="22"
+                                                  HorizontalAlignment="Left" Style="{StaticResource IpSmallToggle}"
+                                                  FontSize="9.5" Padding="0" Content="OFF"
+                                                  Click="IpOnly_Toggled"/>
+                                    <TextBlock Grid.Column="2" Text="IP ONLY - NO SDI" VerticalAlignment="Center"
+                                               FontFamily="Consolas" FontSize="8.5" FontWeight="Bold"
+                                               Foreground="{StaticResource IpDim}"/>
+                                </Grid>
+
                                 <TextBlock x:Name="TxPortsEmpty" FontSize="9.5" TextWrapping="Wrap"
                                            Foreground="{StaticResource IpDim}"
                                            Text="No TX ports on this board."/>
 
                                 <TextBlock x:Name="TxInfoText" Text="-" Foreground="{StaticResource IpDim}"
+                                           FontSize="10" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- ============ IP stream ============ -->
+                        <!-- What is on air, sent to MediaMTX as well, for phones and browsers on
+                             the network. The same frames as the card; it never slows air. -->
+                        <Border Style="{StaticResource IpCardBorder}" Margin="0,7,0,0">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock Text="IP stream" Style="{StaticResource IpCardTitle}"/>
+                                    <ToggleButton x:Name="WebStreamToggle" HorizontalAlignment="Right"
+                                                  Width="46" Height="22" Padding="0" FontSize="9.5"
+                                                  Style="{StaticResource IpSmallToggle}" Content="OFF"
+                                                  Click="WebStreamToggle_Click"
+                                                  ToolTipService.ShowOnDisabled="True"
+                                                  ToolTip="Send what is on air to the network too, for phones and browsers"/>
+                                </Grid>
+
+                                <TextBlock Text="Send to (MediaMTX)" Style="{StaticResource IpLabel}"/>
+                                <TextBox x:Name="WebStreamUrlBox" Style="{StaticResource IpMiniTextBox}"
+                                         LostFocus="WebStreamUrl_LostFocus"
+                                         ToolTip="rtsp://127.0.0.1:8554/onair when MediaMTX runs on this computer"/>
+
+                                <TextBlock Text="Viewers open" Style="{StaticResource IpLabel}" Margin="0,6,0,0"/>
+                                <TextBox x:Name="WebStreamViewerBox" Style="{StaticResource IpMiniTextBox}"
+                                         IsReadOnly="True" TextWrapping="Wrap" FontSize="9.5"
+                                         ToolTip="The first is WebRTC (under a second behind air); the second is HLS (a few seconds, plays on every phone)"/>
+
+                                <TextBlock x:Name="WebStreamStateText" Text="off" Foreground="{StaticResource IpDim}"
                                            FontSize="10" Margin="0,5,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>

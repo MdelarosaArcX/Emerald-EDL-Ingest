@@ -40,6 +40,13 @@ public sealed class LiveAirTransmitter : IDisposable
     private readonly string _ffmpegPath;
     private readonly Func<IReadOnlyList<LiveCue>> _cues;
     private readonly Func<IReadOnlyList<AudioEdit>> _audioEdits;
+    private readonly RecordingSound _sound = new();
+
+    // Live Edit's graphics, laid over each frame on its way out - see GraphicsCompositor. Where air
+    // is in the timeline, for matching them: set before every push of a picture with a place in it,
+    // and left as it was for a held frame, so a graphic stays over a picture held on air.
+    private readonly GraphicsCompositor _graphics;
+    private GraphicPosition? _at;
 
     private Thread? _worker;
     private CancellationTokenSource? _cts;
@@ -66,12 +73,20 @@ public sealed class LiveAirTransmitter : IDisposable
     /// Read every frame for the levels set on the recording's own sound. Not the cues' media:
     /// that plays at its own level.
     /// </param>
+    /// <param name="graphics">
+    /// Read every frame for the pictures laid over the programme from Live Edit's Graphics lane.
+    /// </param>
+    /// <param name="txChannels">
+    /// The card's TX ports to send air out of. None is IP only: air is paced by the computer's
+    /// clock and goes out as the IP stream alone, which must then be on.
+    /// </param>
     public LiveAirTransmitter(uint boardIndex, IReadOnlyList<int> txChannels, DelayLine line, TimeSpan delay,
                               string ffmpegPath, Func<IReadOnlyList<LiveCue>> cues,
-                              Func<IReadOnlyList<AudioEdit>>? audioEdits = null)
+                              Func<IReadOnlyList<AudioEdit>>? audioEdits = null,
+                              Func<IReadOnlyList<GraphicSpan>>? graphics = null)
     {
-        if (txChannels.Count == 0)
-            throw new DelayLineException("No TX port was chosen to go live on.");
+        if (txChannels.Count == 0 && !WebStream.Shared.Current.Enabled)
+            throw new DelayLineException("No TX port was chosen and the IP stream is off: nothing would go to air.");
 
         if (!DelayFormats.TryMatch(line.Format, out VideoFormat? format, out string? problem))
             throw new DelayLineException(problem!);
@@ -83,6 +98,8 @@ public sealed class LiveAirTransmitter : IDisposable
         _ffmpegPath = ffmpegPath;
         _cues = cues;
         _audioEdits = audioEdits ?? (() => Array.Empty<AudioEdit>());
+        _graphics = new GraphicsCompositor(graphics ?? (() => Array.Empty<GraphicSpan>()),
+                                           _format.Width, _format.Height, _format.FrameRate);
         // Its own delay, not the line's size - the capture deck's line can hold far more.
         _target = (long)Math.Ceiling(Math.Max(0, delay.TotalSeconds) * _format.FrameRate);
 
@@ -91,9 +108,18 @@ public sealed class LiveAirTransmitter : IDisposable
     }
 
     private string Ports =>
-        _txChannels.Length == 1
-            ? $"TX{_txChannels[0]}"
-            : string.Join(", ", _txChannels.Select(c => $"TX{c}"));
+        _txChannels.Length switch
+        {
+            0 => "the IP stream",
+            1 => $"TX{_txChannels[0]}",
+            _ => string.Join(", ", _txChannels.Select(c => $"TX{c}")),
+        };
+
+    /// <summary>No TX port: air goes out as the IP stream alone, by the computer's clock.</summary>
+    private bool IpOnly => _txChannels.Length == 0;
+
+    /// <summary>Where air goes, for the messages: the ports and board, or the IP stream alone.</summary>
+    private string Where => IpOnly ? "the IP stream only (no SDI)" : $"{Ports} of board {_boardIndex}";
 
     /// <summary>
     /// Who holds the ports, by the name the decks show. Its own, so the playback deck's tidal
@@ -154,11 +180,14 @@ public sealed class LiveAirTransmitter : IDisposable
         long lastRecording = -1;
         var hold = new OverflowWait();
         var phase = DelayPhase.Opening;
+        long fillFrames = 0;
 
         int samples = AudioSource.SampleRate / _format.FrameRate;
         var left = new short[samples];
         var right = new short[samples];
-        var fileChannels = new List<short[]> { left, right };
+
+        // What goes out under a cue or a deleted scene: as many channels as the recording has.
+        var fileChannels = new List<short[]>(16);
         // A little over a frame: how long to wait for a decoded frame before holding the last one.
         TimeSpan frameTime = TimeSpan.FromMilliseconds(1200.0 / _format.FrameRate);
 
@@ -166,7 +195,9 @@ public sealed class LiveAirTransmitter : IDisposable
 
         try
         {
-            Report(DelayPhase.Opening, $"Opening {Ports} on board {_boardIndex} to go live at {_format.Name}...", 0);
+            Report(DelayPhase.Opening, IpOnly
+                ? $"Going live to the IP stream only (no SDI) at {_format.Name}, paced by the computer's clock..."
+                : $"Opening {Ports} on board {_boardIndex} to go live at {_format.Name}...", 0);
 
             // Refused rather than fought over: a port the playback deck or the EDL is already
             // sending on is somebody else's picture on air.
@@ -181,9 +212,7 @@ public sealed class LiveAirTransmitter : IDisposable
                 return;
             }
 
-            output = _txChannels.Length == 1
-                ? SdiOutput.Open(_boardIndex, _txChannels[0], _format, SdiOutput.DelayQueueDepth)
-                : SdiOutputFan.Open(_boardIndex, _txChannels, _format, SdiOutput.DelayQueueDepth);
+            output = AirOutputs.Open(_boardIndex, _txChannels, _format, SdiOutput.DelayQueueDepth);
 
             byte[] black = output.BlackFrame();
 
@@ -234,9 +263,14 @@ public sealed class LiveAirTransmitter : IDisposable
 
                     if (got)
                     {
-                        CueSound(job, under, left, right);
+                        CueSound(job, under, left, right, fileChannels, samples);
 
-                        if (!output.PushFrame(frame, fileChannels))
+                        // In the item's picture, or - an audio-only item - the recording's under it.
+                        _at = job.Cue.HasVideo ? GraphicPosition.InCue(job.Cue.Id, job.StartOffset + job.Taken)
+                            : under is { } shown ? GraphicPosition.Recording(shown.RecordingFrame)
+                            : null;
+
+                        if (!output.PushFrame(Over(frame), fileChannels))
                         {
                             Report(DelayPhase.Failed, $"{Ports} stopped accepting frames.", written);
                             return;
@@ -261,7 +295,7 @@ public sealed class LiveAirTransmitter : IDisposable
 
                         if (!job.ConsumesRing) Interlocked.Increment(ref _target);
 
-                        if (!output.PushFrame(job.Last ?? black))
+                        if (!output.PushFrame(job.Last is { } held ? Over(held) : black))
                         {
                             Report(DelayPhase.Failed, $"{Ports} stopped accepting frames.", written);
                             return;
@@ -319,6 +353,10 @@ public sealed class LiveAirTransmitter : IDisposable
                         Announce(ref phase, DelayPhase.Filling,
                             $"Filling the delay: {written} of {target} frames.", written);
 
+                        // Once a second while it fills, so a countdown fed by these reports moves:
+                        // the report at the bottom of the loop is never reached from here.
+                        if (++fillFrames % _format.FrameRate == 0) Report(DelayPhase.Filling, "", written);
+
                         if (!output.PushFrame(black)) return;
                         continue;
 
@@ -348,7 +386,7 @@ public sealed class LiveAirTransmitter : IDisposable
                             _line.StalledMs >= DelayPacer.HoldingAfterMs ? DelayPhase.Holding : phase,
                             "The receiver has paused; holding the last frame.", written);
 
-                        if (!output.PushFrame(onAir?.Video ?? black)) return;
+                        if (!output.PushFrame(Held(onAir, black))) return;
                         continue;
                 }
 
@@ -368,13 +406,13 @@ public sealed class LiveAirTransmitter : IDisposable
                     case DelayReadResult.NotReady when !hold.GiveUp(out bool push):
                         if (!push) continue;
                         Counters.Repeats++;
-                        if (!output.PushFrame(onAir?.Video ?? black)) return;
+                        if (!output.PushFrame(Held(onAir, black))) return;
                         continue;
 
                     case DelayReadResult.NotReady or DelayReadResult.Missing:
                         hold.Reset();
                         Counters.Repeats++;
-                        if (!output.PushFrame(onAir?.Video ?? black)) return;
+                        if (!output.PushFrame(Held(onAir, black))) return;
                         readSeq++;
                         Counters.FramesOut++;
                         continue;
@@ -479,7 +517,7 @@ public sealed class LiveAirTransmitter : IDisposable
                 // ---------------------------------------------------- the recording frame
                 bool pushed = blank is null
                     ? PushWithAudio(output, into)
-                    : PushBlack(output, black, left, right, fileChannels);
+                    : PushBlack(output, black, fileChannels, samples);
 
                 if (!pushed)
                 {
@@ -504,7 +542,7 @@ public sealed class LiveAirTransmitter : IDisposable
                 Announce(ref phase, _line.IsSealed ? DelayPhase.Draining : DelayPhase.OnAir,
                     _line.IsSealed
                         ? $"Playing out the last {Math.Max(0, _line.SealedAt - readSeq)} frames."
-                        : $"On air on {Ports} of board {_boardIndex}.",
+                        : $"On air on {Where}.",
                     written);
 
                 if (Counters.FramesOut % _format.FrameRate == 0) Report(phase, "", written);
@@ -689,106 +727,71 @@ public sealed class LiveAirTransmitter : IDisposable
 
     // ------------------------------------------------------------------ audio
 
-    private short[] _left = Array.Empty<short>();
-    private short[] _right = Array.Empty<short>();
-    private readonly List<short[]> _channels = new(2) { Array.Empty<short>(), Array.Empty<short>() };
-
-    /// <summary>The level the last frame ended at, so the next one starts from it.</summary>
-    private double _gain = 1;
-
     /// <summary>
-    /// The recording's stereo, split into the two mono channels the card embeds, at whatever level
-    /// Live Edit has set on this frame.
-    ///
-    /// A change of level is ramped across the frame rather than made at its first sample: a step
-    /// from full to nothing between two samples is a click on air.
+    /// A recording frame with every pair of its sound, each on its own channels, at the level set on
+    /// it. Which pair is heard is the hardware's choice downstream. See <see cref="RecordingSound"/>.
     /// </summary>
     private bool PushWithAudio(ISdiOutput output, DelayFrameBuffer frame)
     {
-        int samples = frame.AudioBytes / 4;
+        _at = GraphicPosition.Recording(frame.RecordingFrame);
+        byte[] picture = Over(frame.Video);
 
-        double from = _gain;
-        double to = AudioEdits.Linear(AudioEdits.GainDbAt(frame.RecordingFrame, _audioEdits()));
-        _gain = to;
-
-        if (samples <= 0) return output.PushFrame(frame.Video);
-
-        if (_left.Length != samples)
-        {
-            _left = new short[samples];
-            _right = new short[samples];
-            _channels[0] = _left;
-            _channels[1] = _right;
-        }
-
-        byte[] audio = frame.Audio;
-
-        for (int i = 0; i < samples; i++)
-        {
-            int o = i * 4;
-            _left[i] = (short)(audio[o] | (audio[o + 1] << 8));
-            _right[i] = (short)(audio[o + 2] | (audio[o + 3] << 8));
-        }
-
-        if (from != 1 || to != 1)
-        {
-            for (int i = 0; i < samples; i++)
-            {
-                double gain = from + (to - from) * (i + 1) / samples;
-                _left[i] = (short)Math.Clamp(Math.Round(_left[i] * gain), short.MinValue, short.MaxValue);
-                _right[i] = (short)Math.Clamp(Math.Round(_right[i] * gain), short.MinValue, short.MaxValue);
-            }
-        }
-
-        return output.PushFrame(frame.Video, _channels);
+        return _sound.All(frame.Audio, frame.AudioBytes, frame.AudioChannels, Level(frame)) is { } channels
+            ? output.PushFrame(picture, channels)
+            : output.PushFrame(picture);
     }
+
+    /// <summary>A picture with the graphics showing where air is laid over it - see <see cref="GraphicsCompositor"/>.</summary>
+    private byte[] Over(byte[] picture) => _graphics.Apply(picture, _at);
+
+    /// <summary>The picture on air held again, with its graphics; black, without, when there is none.</summary>
+    private byte[] Held(DelayFrameBuffer? onAir, byte[] black) => onAir is { } frame ? Over(frame.Video) : black;
+
+    /// <summary>How many channels go out: as many as the recording has, and a pair at least.</summary>
+    private int Channels(DelayFrameBuffer? frame) =>
+        Math.Clamp(Math.Max(frame?.AudioChannels ?? 0, _line.AudioChannels), 2, 16);
+
+    private double Level(DelayFrameBuffer frame) => AudioEdits.GainDbAt(frame.RecordingFrame, _audioEdits());
 
     /// <summary>
     /// A frame of a deleted scene: black picture, and silence on every channel for the same frame's
     /// worth of samples, so the sound stays exactly as long as the picture. The level starts from
     /// nothing when the recording comes back, ramped up over its first frame rather than clicking in.
     /// </summary>
-    private bool PushBlack(ISdiOutput output, byte[] black, short[] left, short[] right, List<short[]> channels)
+    private bool PushBlack(ISdiOutput output, byte[] black, List<short[]> channels, int samples)
     {
-        Array.Clear(left);
-        Array.Clear(right);
-        _gain = 0;
+        RecordingSound.Fit(channels, Channels(null), samples);
+        foreach (short[] channel in channels) Array.Clear(channel);
+        _sound.Silenced();
 
         return output.PushFrame(black, channels);
     }
 
     /// <summary>
-    /// The sound under a frame of a cue: the media's own at the cue's level; or, for a video-only
-    /// cue, the recording's going by underneath at the level set on it; or silence, for a
-    /// video-only insert, where the recording is waiting and has no sound to give.
+    /// The sound under a frame of a cue: the media's own at the cue's level, on every pair - whichever
+    /// pair the hardware has chosen hears the item; or, for a video-only cue, every pair of the
+    /// recording going by underneath at the level set on it; or silence, for a video-only insert,
+    /// where the recording is waiting and has no sound to give.
     /// </summary>
-    private void CueSound(CueMedia job, DelayFrameBuffer? under, short[] left, short[] right)
+    private void CueSound(CueMedia job, DelayFrameBuffer? under, short[] left, short[] right, List<short[]> channels, int samples)
     {
+        RecordingSound.Fit(channels, Channels(under), samples);
+
         if (job.Audio is { } sound)
         {
             sound.ReadVideoFrame(left, right, job.Taken);
 
             if (job.Cue.GainDb != 0) Scale(left, right, left.Length, AudioEdits.Linear(job.Cue.GainDb));
+
+            for (int c = 0; c < channels.Count; c++) Array.Copy(c % 2 == 0 ? left : right, channels[c], samples);
             return;
         }
 
-        Array.Clear(left);
-        Array.Clear(right);
+        foreach (short[] channel in channels) Array.Clear(channel);
 
         if (under is not { } frame) return;
 
-        int samples = Math.Min(left.Length, frame.AudioBytes / 4);
-        byte[] audio = frame.Audio;
-
-        for (int i = 0; i < samples; i++)
-        {
-            int o = i * 4;
-            left[i] = (short)(audio[o] | (audio[o + 1] << 8));
-            right[i] = (short)(audio[o + 2] | (audio[o + 3] << 8));
-        }
-
-        double gain = AudioEdits.Linear(AudioEdits.GainDbAt(frame.RecordingFrame, _audioEdits()));
-        if (gain != 1) Scale(left, right, samples, gain);
+        RecordingSound.ReadAll(frame.Audio, frame.AudioBytes, frame.AudioChannels, Level(frame), channels);
     }
 
     private static void Scale(short[] left, short[] right, int samples, double gain)

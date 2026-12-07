@@ -41,6 +41,63 @@ public sealed class AppSettings
     public const string FormerDefaultTimecodeApiUrl = "http://10.0.0.31:8888/api/timecode";
     [JsonPropertyName("captureBoardIndex")] public uint CaptureBoardIndex { get; set; }
     [JsonPropertyName("capturePort")] public string CapturePort { get; set; } = "RX0";
+
+    /// <summary>
+    /// What the capture deck records: <c>"sdi"</c>, the card's receiver, as always and by default, or
+    /// <c>"ip"</c>, an IP stream (<see cref="IpInputUrl"/>). Settings from before this was offered
+    /// have nothing here and record from the card.
+    /// </summary>
+    [JsonPropertyName("captureInput")] public string CaptureInput { get; set; } = "sdi";
+
+    /// <summary>The IP stream the deck records when <see cref="CaptureInput"/> is "ip": rtsp://, srt://, rtmp://, an https://…m3u8, or twitch:channel.</summary>
+    [JsonPropertyName("ipInputUrl")] public string IpInputUrl { get; set; } = "";
+
+    /// <summary>streamlink, for a Twitch channel; empty looks for it on PATH.</summary>
+    [JsonPropertyName("streamlinkPath")] public string StreamlinkPath { get; set; } = "";
+
+    /// <summary>What is on air is sent as an IP stream too, for phones and browsers. Off by default.</summary>
+    [JsonPropertyName("webStreamEnabled")] public bool WebStreamEnabled { get; set; }
+
+    /// <summary>Where the IP stream of air is sent: MediaMTX, on this computer by default.</summary>
+    [JsonPropertyName("webStreamUrl")] public string WebStreamUrl { get; set; } = "rtsp://127.0.0.1:8554/onair";
+
+    [JsonPropertyName("webStreamBitrateKbps")] public int WebStreamBitrateKbps { get; set; } = 4500;
+
+    /// <summary>MediaMTX's WebRTC page port (under a second behind air).</summary>
+    [JsonPropertyName("webStreamWebRtcPort")] public int WebStreamWebRtcPort { get; set; } = 8889;
+
+    /// <summary>MediaMTX's HLS port. 8880 rather than its own 8888, which the timecode API uses on this computer.</summary>
+    [JsonPropertyName("webStreamHlsPort")] public int WebStreamHlsPort { get; set; } = 8880;
+
+    /// <summary>No SDI board for air: outputs are paced by the computer's clock and air is the IP stream alone.</summary>
+    [JsonPropertyName("airWithoutCard")] public bool AirWithoutCard { get; set; }
+
+    /// <summary>
+    /// The pages viewers open, from the address the stream is sent to: WebRTC first (under a
+    /// second behind air), HLS second (a few seconds, plays everywhere). A stream sent to this
+    /// computer is watched at its network address.
+    /// </summary>
+    [JsonIgnore]
+    public (string WebRtc, string Hls) WebStreamViewers
+    {
+        get
+        {
+            string host = LocalAddress.IPv4, path = "onair";
+
+            if (Uri.TryCreate(WebStreamUrl.Trim(), UriKind.Absolute, out Uri? uri))
+            {
+                if (!uri.IsLoopback && uri.Host.Length > 0) host = uri.Host;
+
+                string first = uri.AbsolutePath.Trim('/');
+                if (first.Length > 0) path = first;
+            }
+
+            return ($"http://{host}:{WebStreamWebRtcPort}/{path}", $"http://{host}:{WebStreamHlsPort}/{path}");
+        }
+    }
+
+    /// <summary>The deck records an IP stream rather than the card.</summary>
+    [JsonIgnore] public bool CaptureFromIp => string.Equals(CaptureInput, "ip", StringComparison.OrdinalIgnoreCase);
     [JsonPropertyName("playbackBoardIndex")] public uint PlaybackBoardIndex { get; set; }
     [JsonPropertyName("playbackPort")] public string PlaybackPort { get; set; } = "TX0";
     [JsonPropertyName("startTimecode")] public string StartTimecode { get; set; } = "00:00:00:00";
@@ -167,12 +224,52 @@ public sealed class AppSettings
     /// </summary>
     [JsonPropertyName("playbackPorts")] public string PlaybackPorts { get; set; } = "";
 
+    /// <summary>
+    /// The playback deck's tidal lock goes out as the IP stream only, through no TX port. Kept
+    /// apart from <see cref="PlaybackPorts"/> so the ports chosen before are still there when the
+    /// card is used again.
+    /// </summary>
+    [JsonPropertyName("playbackIpOnly")] public bool PlaybackIpOnly { get; set; }
+
     // What Live Edit last went live with, so the Go Live box opens on it. Kept apart from the
     // playback deck's, because the two are separate transmissions and commonly on separate ports.
     [JsonPropertyName("liveBoardIndex")] public uint LiveBoardIndex { get; set; }
 
     /// <summary>TX port names, separated by a bar, as <see cref="PlaybackPorts"/>.</summary>
     [JsonPropertyName("livePorts")] public string LivePorts { get; set; } = "";
+
+    /// <summary>Go Live last went out as the IP stream only, through no TX port.</summary>
+    [JsonPropertyName("liveIpOnly")] public bool LiveIpOnly { get; set; }
+
+    // Live Edit's XML tab: a hot folder, the one file name it takes, how long to wait before a new
+    // file is shown, and where and how its text is drawn.
+
+    /// <summary>The folder watched for the XML file. Empty: not watching.</summary>
+    [JsonPropertyName("xmlHotFolder")] public string XmlHotFolder { get; set; } = "";
+
+    /// <summary>The only file in the hot folder that is read. Anything else dropped there is left alone.</summary>
+    [JsonPropertyName("xmlFileName")] public string XmlFileName { get; set; } = "onair.xml";
+
+    /// <summary>Seconds from a new file being dropped to its text showing, on the big screen and on air.</summary>
+    [JsonPropertyName("xmlRefreshSeconds")] public int XmlRefreshSeconds { get; set; }
+
+    /// <summary>Which text: empty for all of it, an element name, or an XPath starting with /.</summary>
+    [JsonPropertyName("xmlSelect")] public string XmlSelect { get; set; } = "";
+
+    /// <summary>Top left of the text on the 1920x1080 screen, in pixels: the top left corner by default.</summary>
+    [JsonPropertyName("xmlX")] public int XmlX { get; set; }
+    [JsonPropertyName("xmlY")] public int XmlY { get; set; }
+
+    [JsonPropertyName("xmlFont")] public string XmlFont { get; set; } = "Segoe UI";
+    [JsonPropertyName("xmlFontSize")] public double XmlFontSize { get; set; } = 48;
+    [JsonPropertyName("xmlBold")] public bool XmlBold { get; set; } = true;
+    [JsonPropertyName("xmlItalic")] public bool XmlItalic { get; set; }
+
+    /// <summary>#RRGGBB, or #AARRGGBB when see-through.</summary>
+    [JsonPropertyName("xmlColor")] public string XmlColor { get; set; } = "#FFFFFF";
+
+    /// <summary>0 left, 1 centre, 2 right: how the lines sit against each other.</summary>
+    [JsonPropertyName("xmlAlign")] public int XmlAlign { get; set; }
 
     [JsonPropertyName("liveDelaySeconds")] public int LiveDelaySeconds { get; set; } = 120;
 
@@ -188,6 +285,14 @@ public sealed class AppSettings
     /// whole recording. Off puts back the old behaviour: the delay starts filling when armed.
     /// </summary>
     [JsonPropertyName("keepDelayReady")] public bool KeepDelayReady { get; set; } = true;
+
+    /// <summary>
+    /// The most memory the delay may take, in GB: its ring of raw frames and what inserts add to it,
+    /// compressed, together. 0 is automatic: half of the machine's memory, so the recorder's
+    /// encoders, Live Edit and Windows always have the rest. A delay that does not fit under it is
+    /// held on disk instead, and said.
+    /// </summary>
+    [JsonPropertyName("delayRamLimitGb")] public int DelayRamLimitGb { get; set; }
 
     /// <summary>
     /// Set once <see cref="Migrate"/> has turned <see cref="KeepDelayReady"/> back on. Delay ready
