@@ -379,6 +379,7 @@ public partial class LiveEditWindow : Window
     public LiveEditWindow()
     {
         InitializeComponent();
+        HookScrub();
 
         _active = PlayerA;
         _standby = PlayerB;
@@ -3336,6 +3337,7 @@ public partial class LiveEditWindow : Window
 
         ShowLayer();
         Focus();
+        StartScrub(sound ? IngestAudioCanvas : IngestCanvas, frame);
     }
 
     /// <summary>
@@ -3364,10 +3366,12 @@ public partial class LiveEditWindow : Window
 
         Pause();
 
-        Seek(TimelineZoom.FrameAt(e.GetPosition(RulerCanvas).X, ViewStart, ViewSpan,
-                                  RulerCanvas.ActualWidth, _dayFrames - 1));
+        long frame = TimelineZoom.FrameAt(e.GetPosition(RulerCanvas).X, ViewStart, ViewSpan,
+                                          RulerCanvas.ActualWidth, _dayFrames - 1);
+        Seek(frame);
 
         Focus();
+        StartScrub(RulerCanvas, frame);
     }
 
     // ------------------------------------------------------------------ levels
@@ -4090,10 +4094,10 @@ public partial class LiveEditWindow : Window
         // bookmark's note is still on its tooltip and on Up / Down.
         HideDetails();
 
-        Seek(TimelineZoom.FrameAt(e.GetPosition(TrackCanvas).X, ViewStart, ViewSpan,
-                                  TrackCanvas.ActualWidth, _dayFrames - 1));
+        Seek(under);
 
         Focus();
+        StartScrub(TrackCanvas, under);
     }
 
     // ------------------------------------------------------------------ drawing

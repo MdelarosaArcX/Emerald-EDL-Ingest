@@ -1075,7 +1075,7 @@
                         MouseDown="Pan_Down" MouseMove="Pan_Move" MouseUp="Pan_Up"
                         MouseLeave="Pan_Leave"
                         Cursor="Hand"
-                        ToolTip="Click to seek. Middle-drag to pan."/>
+                        ToolTip="Click to seek; hold and drag to scrub. Middle-drag to pan."/>
 
                 <!-- ====================== the graphics lane ======================
                      Pictures over the programme. Drag the middle to move one, an edge to make it

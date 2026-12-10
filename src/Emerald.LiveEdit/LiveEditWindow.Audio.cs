@@ -116,6 +116,7 @@ public partial class LiveEditWindow
         DrawAudio();
         ShowLayer();
         Focus();
+        StartScrub(AudioCanvas, frame);
     }
 
     /// <summary>
