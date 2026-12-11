@@ -247,6 +247,17 @@ public sealed class WebStream
                 continue;
             }
 
+            // Sent to this computer: MediaMTX is started here in the background if it is not
+            // running, rather than the stream going nowhere until somebody starts it by hand.
+            if (MediaMtx.EnsureFor(settings.Url, ct) is { } noServer)
+            {
+                SetState(noServer);
+                if (ct.WaitHandle.WaitOne(10_000)) return;
+                continue;
+            }
+
+            if (ct.IsCancellationRequested) return;
+
             // Air's format once something has been on air; 1080p25 black until then.
             VideoFormat format;
             FrameRegulator store;

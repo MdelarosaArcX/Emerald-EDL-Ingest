@@ -78,6 +78,10 @@ public partial class LiveEditWindow
         TidalLock.Shared.Changed += OnTidalLockChanged;
         ActivityLog.Shared.Line += OnLiveLogLine;
         EdlLogger.Shared.LockState = LockState;
+
+        // Already live when this window opened: the start and rate the transmitter counts from.
+        if (LiveAir.Shared.Active) KnowsLive();
+
         ShowLive();
     }
 
@@ -580,7 +584,10 @@ public partial class LiveEditWindow
     /// <summary>Where Live Edit's transmitter is, on this ruler.</summary>
     private long? LiveOnAirFrame()
     {
-        if (LiveAir.Shared.Position is not { } position || _liveStartedAt is null) return null;
+        // Found out here as well as when the delay starts filling: this window may have opened
+        // after that - tidal lock armed on the playback deck and already on air - and then never
+        // saw it, so it had no start to place the mark against and drew none.
+        if (LiveAir.Shared.Position is not { } position || !KnowsLive()) return null;
 
         List<IngestItem> items = IngestItems();
 

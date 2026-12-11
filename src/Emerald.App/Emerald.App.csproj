@@ -41,6 +41,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- MediaMTX, the server the IP stream of air goes to, in a mediamtx folder beside the exe:
+         the IP stream starts it there in the background (MediaMtx.EnsureFor), so nobody has to
+         run it by hand. mediamtx.exe is not committed (see .gitignore); a checkout without it
+         carries only the config, and Emerald says MediaMTX was not found. -->
+    <None Include="..\..\tools\mediamtx\**\*" Link="mediamtx\%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Emerald.Core\Emerald.Core.csproj" />
     <ProjectReference Include="..\Emerald.Deltacast\Emerald.Deltacast.csproj" />
     <ProjectReference Include="..\Emerald.Video\Emerald.Video.csproj" />

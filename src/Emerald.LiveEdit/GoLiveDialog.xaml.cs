@@ -249,7 +249,7 @@ public partial class GoLiveDialog : Window
 
         WebStreamViewers.Text = on
             ? (ipOnly ? "Air goes out as the IP stream only, paced by the computer's clock. " : "") +
-              $"Viewers open {webRtc} (under a second behind air) or {hls} (HLS, a few seconds, any phone). MediaMTX must be running."
+              $"Viewers open {webRtc} (under a second behind air) or {hls} (HLS, a few seconds, any phone). MediaMTX is started in the background when the stream is sent to this computer."
             : "Air goes to the SDI card only.";
     }
 
