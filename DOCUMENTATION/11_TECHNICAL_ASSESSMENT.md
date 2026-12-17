@@ -21,7 +21,7 @@ Effects at the card, such as what goes down the wire on an underrun, are Not ver
 | Playback deck | Arm, count down, on air, multiple TX | End of drain (A2). Close prompt (B5). Clip audition was removed; only stale comments remain. |
 | EDL | Compose, validate, queue, cue, play, loop, gain, solo, offset | SOM with embedded audio (A5). Multi-port path has no caller. |
 | Ingest | Validate, schedule, roll, register, recover | Runs only with its window open (B7). Verification is shallow (B10). |
-| Live Edit | Timeline, player, marks, placement, delete scene, undo, levels, bookmarks, export, Go Live, EDL handshake | Placements not saved. Export ignores edits and has an offset fault (B2). |
+| Live Edit | Timeline, player, marks, placement, delete scene, undo, levels, bookmarks, export, Go Live, EDL handshake | Placements kept per recording in `emerald.db`. Export ignores edits and has an offset fault (B2). |
 | Monitor | Log from the database by area and day, filters, strip, resource tiles, transmitted view, remote page with history and resources | Ingest stage never written. Live Edit absent from strip (C5). |
 | Installer | Install, update, uninstall, EDL product | Version is written twice |
 
@@ -90,7 +90,7 @@ Consequences:
 
 | ID | Issue | Location |
 |---|---|---|
-| B1 | **A TooLate refusal blocks everything after it.** Revisions are whole, so once the timeline holds a change at or before the committed frame, every later revision is refused too, until the change is undone. A long cue on air makes this reachable. | `src/Emerald.Core/LiveAir.cs:285` |
+| B1 | **A TooLate refusal blocks everything after it.** Revisions are whole, so once the timeline holds a change at or before the committed frame, every later revision is refused too, until the change is undone. Narrowed on 16 December: while an insert plays, only that insert and those before it at the same recording frame are committed (an insert used to commit as many recording frames as it was long, so anything later at that point was refused), at one frame inserts now fire before anything else, and a clip on a higher layer over an insert is anchored to the insert (it used to be anchored to the insert's recording frame, behind air). Live Edit also refuses laying anything over an item air is playing. A refusal still blocks later versions until undone. On 17 December Delete Scene, Del1 and Del2 learned to take ingest media in the marked range with them, and refuse a range reaching into an item air is playing, so they do not send a change air will refuse. | `src/Emerald.Core/LiveAir.cs:285` |
 | B2 | **Export uses ruler frames as captured frames.** With an insert before the marks, the wrong material is exported by the insert's length. | `src/Emerald.LiveEdit/LiveEditWindow.xaml.cs:4552` |
 | B3 | **Card failure on Fill, Resync or Repeat ends the transmitter with no status.** The deck keeps showing the last phase. | `src/Emerald.Video/DelayTransmitter.cs:206`, `:229`, `:241`, `src/Emerald.Video/LiveAirTransmitter.cs:312`, `:331`, `:341` |
 | B4 | **Fixed.** Capture did not report signal loss once frames had arrived, and recorded nothing for the gap. A lost signal now records black and silence at the frame rate and is logged; see `SdiInput` in `src/Emerald.Video/CaptureInput.cs`. | `src/Emerald.Video/CaptureInput.cs` |

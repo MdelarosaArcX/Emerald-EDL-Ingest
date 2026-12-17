@@ -10,7 +10,7 @@ It is written in C# on .NET 8 with WPF. It drives DELTACAST SDI cards through th
 
 SDI (Serial Digital Interface) is the coaxial video cable standard used in TV facilities. An **RX** port receives a feed and a **TX** port transmits one.
 
-The name of the product and project is taken from `Emerald.sln` and `Directory.Build.props`, which sets version `1.0.0`. The installer's publisher field is "Peregrine Broadcast" (`installer/install.bat`).
+The name of the product and project is taken from `Emerald.sln` and `Directory.Build.props`, which sets version `1.0.1`. The installer's publisher field is "Peregrine Broadcast" (`installer/install.bat`).
 
 ## What problem it solves
 
@@ -123,7 +123,7 @@ See [hardware integration](06_HARDWARE_INTEGRATION.md).
 | Tidal lock delay | Implemented | The end-of-drain behaviour has a verified fault |
 | EDL playout | Implemented | Single TX from the UI; multi-port path exists but no caller |
 | Ingest scheduling | Implemented | Scheduler runs only while its window is open |
-| Live Edit timeline and Go Live | Implemented | Placements are not saved to disk |
+| Live Edit timeline and Go Live | Implemented | Edits kept in `emerald.db` per recording (`liveedit_recording`) |
 | Delete Scene (black and silence) | Implemented | Replaces the former cut, which remains in the model but is unreachable |
 | Range export | Implemented | Exports the recording as captured, without edits |
 | Bookmarks | Implemented | One note per frame per day, saved as JSON per day |

@@ -1,7 +1,11 @@
 namespace Emerald.Core;
 
-/// <summary>A piece of ingest media and how it was placed.</summary>
-public readonly record struct IngestItem(string Path, IngestPlan Plan);
+/// <summary>
+/// A piece of ingest media and how it was placed. <paramref name="Id"/> tells apart two items that
+/// are otherwise the same - the same file inserted twice, back to back at one point of the
+/// recording - so each is found at its own place on the ruler.
+/// </summary>
+public readonly record struct IngestItem(string Path, IngestPlan Plan, string? Id = null);
 
 /// <summary>
 /// What should be playing at one frame of the timeline.
@@ -21,7 +25,11 @@ public readonly record struct IngestItem(string Path, IngestPlan Plan);
 /// own length to the timeline, so everything after it shows captured material from earlier than
 /// its position on the ruler would suggest. This is the number the recording is looked up by.
 /// </param>
-public readonly record struct TimelineAt(string? Path, long Offset, double Speed, long CapturedFrame)
+/// <param name="Id">
+/// Which item plays here (<see cref="IngestItem.Id"/>). Two pieces of one file - the same media on
+/// two layers, or one item played round another - have one path and are still two things to play.
+/// </param>
+public readonly record struct TimelineAt(string? Path, long Offset, double Speed, long CapturedFrame, string? Id = null)
 {
     /// <summary>True when an ingest item is covering the recording here.</summary>
     public bool OnIngest => Path is not null;
@@ -59,6 +67,10 @@ public static class IngestTimeline
         {
             IngestPlan plan = item.Plan;
 
+            // Laid over inserted media on a higher layer: not where its recording frame says, and
+            // never what plays from this list - the layers flattened say that (IngestLayers).
+            if (plan.IntoInserts is not null) continue;
+
             // Where this placement actually sits on the ruler, once the inserts and cuts before
             // it have moved it.
             long start = plan.StartFrame + shift;
@@ -83,9 +95,9 @@ public static class IngestTimeline
 
                 // Frames into the file itself. A stretched item covers Frames of timeline with
                 // Frames * Speed of its own material, so the offset runs faster than the ruler.
-                long offset = (long)Math.Round(into * plan.Speed);
+                long offset = plan.SourceOffset + (long)Math.Round(into * plan.Speed);
 
-                return new TimelineAt(item.Path, offset, plan.Speed, frame - shift);
+                return new TimelineAt(item.Path, offset, plan.Speed, frame - shift, item.Id);
             }
 
             // Past it. An insert has lengthened the timeline, so everything from here on shows
@@ -146,21 +158,83 @@ public static class IngestTimeline
     /// </summary>
     public static long RulerStart(IngestItem item, IReadOnlyList<IngestItem> items)
     {
+        long at = item.Plan.StartFrame;
+
+        // Laid over inserted media: that far into the inserts at its point of the recording -
+        // and no further than their end, should they have become shorter since.
+        if (item.Plan.IntoInserts is { } into && item.Plan.Mode != IngestMode.Insert)
+            return RunStart(at, items) + Math.Clamp(into, 0, InsertedAt(at, items));
+
+        bool insert = item.Plan.Mode == IngestMode.Insert;
         long shift = 0;
 
         foreach (IngestItem other in Ordered(items))
         {
+            // Inserts at its own point of the recording go in before that frame, so anything else
+            // there - laid over the recording, a cut, a deleted scene - comes after all of them.
+            if (!insert && other.Plan.Mode == IngestMode.Insert && other.Plan.StartFrame == at)
+            {
+                shift += other.Plan.Frames;
+                continue;
+            }
+
             if (ReferenceEquals(other.Path, item.Path) &&
-                other.Plan.StartFrame == item.Plan.StartFrame)
+                other.Plan.StartFrame == item.Plan.StartFrame &&
+                (item.Id is null || other.Id == item.Id))
                 break;
 
-            if (other.Plan.StartFrame >= item.Plan.StartFrame) break;
+            if (other.Plan.StartFrame > item.Plan.StartFrame) break;
+
+            // At the same point of the recording, the ones listed first play first - as At walks
+            // them, and as the transmitter fires them. Without an Id the item cannot be found among
+            // them, so it is taken to be the first, as it always was.
+            if (other.Plan.StartFrame == item.Plan.StartFrame && (item.Id is null || other == item)) break;
 
             if (other.Plan.Mode == IngestMode.Insert) shift += other.Plan.Frames;
             if (other.Plan.Mode == IngestMode.Cut) shift -= other.Plan.Covers;
         }
 
         return item.Plan.StartFrame + shift;
+    }
+
+    /// <summary>
+    /// Where on the ruler the inserts at <paramref name="capturedFrame"/> of the recording begin:
+    /// the frame itself when nothing is inserted there.
+    /// </summary>
+    public static long RunStart(long capturedFrame, IReadOnlyList<IngestItem> items) =>
+        RulerFrameOf(capturedFrame, items) - InsertedAt(capturedFrame, items);
+
+    /// <summary>How long, in all, the inserts at <paramref name="capturedFrame"/> of the recording are.</summary>
+    public static long InsertedAt(long capturedFrame, IReadOnlyList<IngestItem> items)
+    {
+        long frames = 0;
+
+        foreach (IngestItem item in items)
+            if (item.Plan.Mode == IngestMode.Insert && item.Plan.StartFrame == capturedFrame)
+                frames += item.Plan.Frames;
+
+        return frames;
+    }
+
+    /// <summary>
+    /// What an item laid over the timeline from <paramref name="rulerFrame"/> on is anchored to: the
+    /// frame of the recording it starts on, or - where inserted media is what is on the ruler there -
+    /// the point of the recording that media went in at and how far into it the frame is (see
+    /// <see cref="IngestPlan.IntoInserts"/>). For a higher layer, which covers whatever is below it.
+    /// </summary>
+    public static (long CapturedFrame, long? IntoInserts) Anchor(long rulerFrame, IReadOnlyList<IngestItem> items)
+    {
+        foreach (IngestItem item in items)
+        {
+            if (item.Plan.Mode != IngestMode.Insert) continue;
+
+            long start = RulerStart(item, items);
+
+            if (rulerFrame >= start && rulerFrame < start + item.Plan.Frames)
+                return (item.Plan.StartFrame, rulerFrame - RunStart(item.Plan.StartFrame, items));
+        }
+
+        return (At(rulerFrame, items).CapturedFrame, null);
     }
 
     /// <summary>
@@ -268,16 +342,145 @@ public static class IngestTimeline
     }
 
     /// <summary>
+    /// The recording's own frames that a stretch of the ruler shows, in the order it shows them:
+    /// a run for each stretch the recording plays straight through.
+    ///
+    /// The ruler is not the recording once anything is inserted or cut. Marks are ruler frames, so
+    /// taken as recording frames an export came from too early by every insert before it and too
+    /// late by every deleted scene. Inside the range an inserted item has no recording frames, and
+    /// a scene cut out is not on the ruler, so both are left out and the recording either side of
+    /// them comes back as two runs. Media laid over the recording does not move it: the recording
+    /// under it is still the recording's.
+    /// </summary>
+    /// <param name="recordingFrom">The first frame of the recording on this ruler.</param>
+    /// <param name="recordingTo">One past its last frame.</param>
+    public static IReadOnlyList<(long From, long To)> RecordingRuns(long rulerFrom, long rulerTo,
+                                                                    long recordingFrom, long recordingTo,
+                                                                    IReadOnlyList<IngestItem> items)
+    {
+        var runs = new List<(long From, long To)>();
+
+        if (rulerTo <= rulerFrom || recordingTo <= recordingFrom) return runs;
+
+        foreach (Piece piece in Split(recordingFrom, recordingTo - recordingFrom, items).OrderBy(p => p.RulerStart))
+        {
+            long from = Math.Max(rulerFrom, piece.RulerStart);
+            long to = Math.Min(rulerTo, piece.RulerEnd);
+
+            if (to <= from) continue;
+
+            long capturedFrom = piece.CapturedStart + (from - piece.RulerStart);
+            long capturedTo = capturedFrom + (to - from);
+
+            // Carries straight on from the run before - two pieces split only by an item laid
+            // over them, or where a segment boundary fell - so it is the same run.
+            if (runs.Count > 0 && runs[^1].To == capturedFrom)
+                runs[^1] = (runs[^1].From, capturedTo);
+            else
+                runs.Add((capturedFrom, capturedTo));
+        }
+
+        return runs;
+    }
+
+    /// <summary>
+    /// What a stretch of the ruler plays, in order: the recording, or a piece of ingest media, for
+    /// each stretch where that does not change. For exporting what the timeline shows.
+    ///
+    /// <paramref name="items"/> are the items as air plays them - the layers flattened - so where a
+    /// higher layer covers a lower item, it is the higher one that is here. A deleted scene is left
+    /// out, and so is any recording outside <paramref name="recordingFrom"/>..<paramref name="recordingTo"/>:
+    /// there is nothing there to export. A scene cut is not on the ruler at all.
+    /// </summary>
+    public static IReadOnlyList<TimelineSpan> Spans(long rulerFrom, long rulerTo, long recordingFrom, long recordingTo,
+                                                    IReadOnlyList<IngestItem> items)
+    {
+        var spans = new List<TimelineSpan>();
+        if (rulerTo <= rulerFrom) return spans;
+
+        // Only where an item begins or ends can what plays change.
+        var bounds = new SortedSet<long> { rulerFrom, rulerTo };
+
+        foreach (IngestItem item in items)
+        {
+            long start = RulerStart(item, items);
+
+            foreach (long edge in new[] { start, start + (item.Plan.Mode == IngestMode.Cut ? 0 : item.Plan.Frames) })
+                if (edge > rulerFrom && edge < rulerTo) bounds.Add(edge);
+        }
+
+        List<long> edges = bounds.ToList();
+
+        for (int i = 0; i + 1 < edges.Count; i++)
+        {
+            long from = edges[i], length = edges[i + 1] - from;
+            TimelineAt at = At(from, items);
+
+            if (at.OnIngest)
+            {
+                IngestItem item = items.FirstOrDefault(x => x.Id is not null && x.Id == at.Id && x.Path == at.Path);
+                if (item.Path is null) item = items.First(x => x.Path == at.Path);
+
+                if (spans.Count > 0 && spans[^1] is { Item: { } before } last && before.Id == item.Id && before.Path == item.Path &&
+                    last.RulerFrom + last.Frames == from)
+                    spans[^1] = last with { Frames = last.Frames + length };
+                else
+                    spans.Add(new TimelineSpan(from, length, at.CapturedFrame, item, at.Offset));
+
+                continue;
+            }
+
+            if (BlankAt(from, items) is not null) continue;
+
+            // The recording, as far as there is any.
+            long captured = Math.Max(at.CapturedFrame, recordingFrom);
+            long end = Math.Min(at.CapturedFrame + length, recordingTo);
+            if (end <= captured) continue;
+
+            long ruler = from + (captured - at.CapturedFrame);
+
+            if (spans.Count > 0 && spans[^1] is { Item: null } run && run.CapturedFrom + run.Frames == captured &&
+                run.RulerFrom + run.Frames == ruler)
+                spans[^1] = run with { Frames = run.Frames + (end - captured) };
+            else
+                spans.Add(new TimelineSpan(ruler, end - captured, captured, null, 0));
+        }
+
+        return spans;
+    }
+
+    /// <summary>
     /// The items in start order. A list already in order - which is how Live Edit hands them over -
     /// is walked as it is: sorting it again was done several times every frame, once per segment
     /// on screen at every redraw. The same order either way, because the sort is a stable one.
+    ///
+    /// At one point of the recording the inserts come first, in the order listed: they go in before
+    /// that frame, and anything else there - laid over the recording, a cut - is about the frame
+    /// itself, so it comes after them. That is also the order air fires them in (LiveCues.Due).
     /// </summary>
     private static IEnumerable<IngestItem> Ordered(IReadOnlyList<IngestItem> items)
     {
         for (int i = 1; i < items.Count; i++)
-            if (items[i].Plan.StartFrame < items[i - 1].Plan.StartFrame)
-                return items.OrderBy(item => item.Plan.StartFrame);
+            if (Before(items[i], items[i - 1]))
+                return items.OrderBy(item => item.Plan.StartFrame).ThenBy(item => item.Plan.Mode == IngestMode.Insert ? 0 : 1);
 
         return items;
     }
+
+    private static bool Before(IngestItem a, IngestItem b) =>
+        a.Plan.StartFrame < b.Plan.StartFrame ||
+        (a.Plan.StartFrame == b.Plan.StartFrame && a.Plan.Mode == IngestMode.Insert && b.Plan.Mode != IngestMode.Insert);
 }
+
+/// <summary>
+/// A stretch of the ruler that plays one thing straight through (see <see cref="IngestTimeline.Spans"/>).
+/// </summary>
+/// <param name="RulerFrom">Where it starts on the ruler.</param>
+/// <param name="Frames">How long it runs on the ruler.</param>
+/// <param name="CapturedFrom">
+/// The recording's frame at its start: the recording that plays, or for media laid over the
+/// recording, the recording under it. For inserted media, the point it went in at.
+/// </param>
+/// <param name="Item">The ingest piece that plays, or null when it is the recording.</param>
+/// <param name="SourceOffset">For a piece, how far into its file it is at the start.</param>
+public readonly record struct TimelineSpan(long RulerFrom, long Frames, long CapturedFrom, IngestItem? Item, long SourceOffset);

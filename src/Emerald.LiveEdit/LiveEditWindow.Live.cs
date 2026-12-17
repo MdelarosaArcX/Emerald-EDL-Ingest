@@ -341,12 +341,16 @@ public partial class LiveEditWindow
 
         var cues = new List<LiveCue>();
 
-        foreach (Overlay overlay in _overlays)
+        // The layers flattened: where a higher layer covers a lower item, the lower one is sent as
+        // the pieces either side of it, so air plays one thing at a time, the top one.
+        foreach (AirPiece piece in AirPieces())
         {
-            if (overlay.Plan is not { } plan) continue;
+            if (SourceOf(piece) is not { } overlay) continue;
+
+            IngestPlan plan = piece.Item.Plan;
 
             cues.Add(new LiveCue(
-                overlay.Id,
+                piece.Item.Id ?? overlay.Id,
                 plan.Mode,
                 plan.HasNoMedia ? null : overlay.Path,
                 DayToRecording(plan.StartFrame),
@@ -354,7 +358,8 @@ public partial class LiveEditWindow
                 ToRecording(plan.Covers),
                 plan.Speed,
                 plan.Tracks,
-                overlay.GainDb));
+                overlay.GainDb,
+                ToRecording(plan.SourceOffset)));
         }
 
         List<AudioEdit> levels = _audioEdits
@@ -593,11 +598,14 @@ public partial class LiveEditWindow
 
         long frame;
 
-        // A cue's media: its place on the ruler plus how far into it the transmitter is.
-        if (position.CueId is { } id && _overlays.FirstOrDefault(o => o.Id == id) is { Plan: { } plan } cue)
+        // A cue's media: its place on the ruler plus how far into it the transmitter is. Looked up
+        // among what air is sent - the layers flattened, where a piece of an item has an id of its
+        // own - and, failing that, in the version air is playing, which the timeline may have moved
+        // on from: without it the mark stood still at the frame before the media for as long as
+        // the media played.
+        if (position.CueId is { } id && CueRulerStart(id, items) is { } cueAt)
         {
-            long at = IngestTimeline.RulerStart(new IngestItem(cue.Path, plan), items);
-            frame = at + (long)Math.Round(FromRecording(position.CueOffset) / Math.Max(0.0001, plan.Speed));
+            frame = cueAt.At + (long)Math.Round(FromRecording(position.CueOffset) / Math.Max(0.0001, cueAt.Speed));
         }
         else if (position.RecordingFrame >= 0)
         {
@@ -609,6 +617,33 @@ public partial class LiveEditWindow
         }
 
         return frame >= 0 && frame < _dayFrames ? frame : null;
+    }
+
+    /// <summary>Where on the ruler the cue <paramref name="id"/> air is playing starts, and its speed; null when it is nowhere.</summary>
+    private (long At, double Speed)? CueRulerStart(string id, List<IngestItem> items)
+    {
+        List<IngestItem> played = AirPieces().Select(p => p.Item).ToList();
+
+        if (played.FirstOrDefault(i => i.Id == id) is { Id: not null } piece)
+            return (IngestTimeline.RulerStart(piece, played), piece.Plan.Speed);
+
+        IReadOnlyList<LiveCue> sent = LiveAir.Shared.Cues;
+
+        if (sent.FirstOrDefault(c => c.Id == id) is not { } cue) return null;
+
+        long captured = RecordingToDay(cue.RecordingFrame);
+
+        // An insert: after those listed before it at its frame of the recording, as air plays them.
+        if (cue.Mode == IngestMode.Insert)
+        {
+            long before = sent.TakeWhile(c => c.Id != id)
+                              .Where(c => c.Mode == IngestMode.Insert && c.RecordingFrame == cue.RecordingFrame)
+                              .Sum(c => c.Frames);
+
+            return (IngestTimeline.RunStart(captured, items) + FromRecording(before), cue.Speed);
+        }
+
+        return (IngestTimeline.RulerFrameOf(captured, items), cue.Speed);
     }
 
     // ------------------------------------------------------------------ the delay counter
@@ -682,7 +717,7 @@ public partial class LiveEditWindow
         return _overlays
             .Where(o => o.Plan is { Mode: IngestMode.Insert or IngestMode.Cut })
             .Where(o => !_cueStatus.TryGetValue(o.Id, out string? s) || s == "prepared")
-            .Select(o => (Plan: o.Plan!.Value, At: IngestTimeline.RulerStart(new IngestItem(o.Path, o.Plan!.Value), items)))
+            .Select(o => (Plan: o.Plan!.Value, At: IngestTimeline.RulerStart(new IngestItem(o.Path, o.Plan!.Value, o.Id), items)))
             .Where(x => x.At >= air)
             .OrderBy(x => x.At)
             .Select(x => ((long In, long Change)?)(x.At - air, x.Plan.Mode == IngestMode.Insert ? x.Plan.Frames : -x.Plan.Covers))
@@ -706,7 +741,7 @@ public partial class LiveEditWindow
             if (overlay.Plan is not { } plan || plan.Mode is not (IngestMode.Insert or IngestMode.Cut)) continue;
             if (_cueStatus.ContainsKey(overlay.Id) && _cueStatus[overlay.Id] != "prepared") continue;
 
-            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), items);
+            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan, overlay.Id), items);
             if (onAir is { } air && at < air) continue;
 
             change += plan.Mode == IngestMode.Insert ? plan.Frames : -plan.Covers;
@@ -825,19 +860,43 @@ public partial class LiveEditWindow
             return;
         }
 
-        // Over an ingest item the picture is already the item's, and under an insert or a cut the
-        // ruler is not the recording - so a deleted scene sits on the recording alone.
-        if (_overlays.Any(o => o.Plan is { Mode: not IngestMode.Blank } plan &&
-                               RulerSpan(o, items) is var span &&
-                               (plan.Mode == IngestMode.Cut ? span.From > from && span.From < to : span.From < to && span.To > from)))
+        // Past a scene cut the ruler is not the recording it was marked on.
+        if (CutInside(from, to, items))
         {
-            Refuse("The marked range runs into an ingest item or a scene cut. Delete the scene either side of it.");
+            Refuse("The marked range runs into a scene cut. Delete the scene either side of it.");
             return;
         }
 
-        long capturedFrom = IngestTimeline.At(from, items).CapturedFrame;
+        // The ingest media in the range goes with it, on every layer: inserted media comes out, and
+        // what is laid over the recording leaves the recording under it to go black with the rest.
+        if (PlanRangeDelete(from, to, out string? onAir) is not { } ingest)
+        {
+            Refuse(onAir!);
+            return;
+        }
 
-        if (!IngestPlacement.TryPlanBlank(capturedFrom, capturedFrom + (to - from), out IngestPlan plan, out string? problem))
+        RangeRemoval removal = ingest.Removal;
+
+        // All of it inserted media: there is no recording to make black, only the media to take out.
+        if (removal.RecordingFrames == 0)
+        {
+            if (removal.Changes.Count == 0) return;
+
+            if (!Editable(from))
+            {
+                Refuse("NO EDIT ZONE - media can only be deleted ahead of the next ten seconds of air.");
+                return;
+            }
+
+            Remember($"deleting the marked range at {Stamp(from)}");
+            ApplyRangeDelete(ingest, from, to);
+
+            _markIn = _markOut = null;
+            AfterRangeDelete("inserted media deleted");
+            return;
+        }
+
+        if (!IngestPlacement.TryPlanBlank(removal.CapturedFrom, removal.CapturedTo, out IngestPlan plan, out string? problem))
         {
             Refuse(problem!);
             return;
@@ -858,6 +917,7 @@ public partial class LiveEditWindow
             }
 
             Remember($"changing the deleted scene at {Stamp(RulerSpan(target, items).From)}");
+            ApplyRangeDelete(ingest, from, to);
 
             target.StartFrame = plan.StartFrame;
             target.Plan = plan;
@@ -878,6 +938,7 @@ public partial class LiveEditWindow
             };
 
             Remember($"deleting the scene at {Stamp(from)}");
+            ApplyRangeDelete(ingest, from, to);
 
             _overlays.Add(target);
         }
@@ -895,10 +956,106 @@ public partial class LiveEditWindow
         ShowLayer();
     }
 
+    /// <summary>A scene cut inside the marked range, where the ruler stops being the recording it was marked on.</summary>
+    private bool CutInside(long from, long to, List<IngestItem> items) =>
+        _overlays.Any(o => o.Plan is { Mode: IngestMode.Cut } && RulerSpan(o, items) is var span && span.From > from && span.From < to);
+
+    /// <summary>
+    /// What deleting the marked range does to the ingest media in it, on every layer (see
+    /// <see cref="IngestLayers.RemoveRange"/>) - or null, with the reason, when some of that media
+    /// has gone to air or is about to: air plays an item to its end as it was sent.
+    /// </summary>
+    private (RangeRemoval Removal, List<Overlay> Order)? PlanRangeDelete(long from, long to, out string? refusal)
+    {
+        refusal = null;
+
+        List<Overlay> order = _overlays.Where(o => o.Plan is not null).ToList();
+        List<IngestItem> items = IngestItems();
+
+        RangeRemoval removal = IngestLayers.RemoveRange(
+            order.Select(o => new LayeredItem(new IngestItem(o.Path, o.Plan!.Value, o.Id), o.Layer)).ToList(), from, to);
+
+        foreach (RangeChange change in removal.Changes)
+        {
+            Overlay overlay = order[change.Index];
+            (long start, long end) = RulerSpan(overlay, items);
+
+            if (!Editable(start))
+            {
+                refusal = $"NO EDIT ZONE - {overlay.Name} has gone to air or is about to, so none of it can be deleted now: " +
+                          $"air plays it to its end as it was sent. Mark from after it ends at {Stamp(end)}.";
+                return null;
+            }
+        }
+
+        return (removal, order);
+    }
+
+    /// <summary>
+    /// The ingest media in a deleted range taken out: each item cut to what is left of it either
+    /// side, the part after becoming an item of its own, on the same layer at the same level.
+    /// </summary>
+    private void ApplyRangeDelete((RangeRemoval Removal, List<Overlay> Order) planned, long from, long to)
+    {
+        int touched = 0;
+
+        // From the back, so the places found in the list stay right as items go in and out.
+        foreach (RangeChange change in planned.Removal.Changes.OrderByDescending(c => c.Index))
+        {
+            Overlay overlay = planned.Order[change.Index];
+            int at = _overlays.IndexOf(overlay);
+            if (at < 0) continue;
+
+            Overlay? tail = change.Tail is { } rest
+                ? new Overlay { Path = overlay.Path, StartFrame = rest.StartFrame, Plan = rest, Layer = overlay.Layer, GainDb = overlay.GainDb }
+                : null;
+
+            // Only moved to stay on the same media: not part of the range.
+            bool inside = change.Head is null || change.Tail is not null || change.Head.Value.Frames != overlay.Frames;
+            if (inside) touched++;
+
+            if (change.Head is { } head)
+            {
+                overlay.Plan = head;
+                overlay.StartFrame = head.StartFrame;
+                if (tail is not null) _overlays.Insert(at + 1, tail);
+            }
+            else
+            {
+                _overlays.RemoveAt(at);
+                if (tail is not null) _overlays.Insert(at, tail);
+                if (ReferenceEquals(_selected, overlay)) _selected = null;
+            }
+        }
+
+        if (touched == 0) return;
+
+        long inserted = planned.Removal.InsertedFrames;
+
+        ActivityLog.Shared.Info(LogSource.LiveEdit,
+            $"EDL  ingest media deleted from {Stamp(from)} to {Stamp(to)} - {touched} item(s) cut round the marked range" +
+            (inserted > 0 ? $"; {new Timecode(inserted, _rate)} of inserted media taken out, so the delay is that much shorter." : "."),
+            @event: "liveedit.ingestrangedeleted");
+    }
+
+    /// <summary>Everything a delete changes, shown and sent.</summary>
+    private void AfterRangeDelete(string why)
+    {
+        _selectedSound = false;
+        _audioPiece = null;
+
+        PushCues(why);
+        FollowAudioLevel(force: true);
+        Draw();
+        DrawOnAir();
+        ShowPosition();
+        ShowLayer();
+    }
+
     /// <summary>Where a placement sits on the ruler, start included and end not.</summary>
     private static (long From, long To) RulerSpan(Overlay overlay, List<IngestItem> items)
     {
-        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, overlay.Plan!.Value), items);
+        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, overlay.Plan!.Value, overlay.Id), items);
         return (at, at + overlay.Frames);
     }
 
@@ -971,7 +1128,7 @@ public partial class LiveEditWindow
 
         return _overlays
             .Where(o => o.Plan is not null)
-            .Select(o => (Overlay: o, At: IngestTimeline.RulerStart(new IngestItem(o.Path, o.Plan!.Value), items)))
+            .Select(o => (Overlay: o, At: IngestTimeline.RulerStart(new IngestItem(o.Path, o.Plan!.Value, o.Id), items)))
             .OrderBy(x => x.At)
             .Select(x =>
             {

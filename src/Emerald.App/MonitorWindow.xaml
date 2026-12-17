@@ -5,6 +5,13 @@
         Background="{StaticResource Bg}" WindowStartupLocation="CenterScreen"
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
 
+    <Window.Resources>
+        <!-- The message in full, wrapped over as many lines as it needs: the logs window. -->
+        <DataTemplate x:Key="WrappedMessage">
+            <TextBlock Text="{Binding Message}" Foreground="{Binding Accent}" TextWrapping="Wrap"/>
+        </DataTemplate>
+    </Window.Resources>
+
     <Grid Margin="18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -13,7 +20,7 @@
         </Grid.RowDefinitions>
 
         <!-- ==================================================== the plant, right now -->
-        <Border Grid.Row="0" Style="{StaticResource Card}" Padding="16,12" Margin="0,0,0,12">
+        <Border x:Name="PlantCard" Grid.Row="0" Style="{StaticResource Card}" Padding="16,12" Margin="0,0,0,12">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -150,6 +157,9 @@
                                   Style="{StaticResource IpSmallToggle}" Height="26" Padding="12,0"
                                   FontSize="11"
                                   ToolTip="Keep the newest line in view. Turns itself off when you scroll back."/>
+                    <Button x:Name="LogsWindowButton" Content="Logs" Style="{StaticResource GhostButton}" Margin="6,0,0,0"
+                            Height="26" Padding="12,0" Click="LogsWindow_Click"
+                            ToolTip="Open a window with only the log: every line, each message in full"/>
                     <Button Content="Export" Style="{StaticResource GhostButton}" Margin="6,0,0,0"
                             Height="26" Padding="12,0" Click="Export_Click"
                             ToolTip="Save what is shown"/>
@@ -243,7 +253,7 @@
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
 
-                            <GridViewColumn Header="Message" Width="540">
+                            <GridViewColumn x:Name="MessageColumn" Header="Message" Width="540">
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding Message}"

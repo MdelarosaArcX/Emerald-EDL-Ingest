@@ -14,10 +14,9 @@ namespace Emerald.LiveEdit;
 /// stream alone, so the IP stream is then switched on and cannot be switched off here. With a port
 /// chosen the IP stream is the operator's to switch.
 ///
-/// The first three are what the playback deck asks before its own tidal lock. The fourth is new
-/// to this, because Live Edit's transmission is the one that plays inserts: each one holds the
-/// recording back for its length, the delay buffer is a ring of fixed size, and so the room for
-/// them has to be decided now rather than discovered on air.
+/// The first three are what the playback deck asks before its own tidal lock. Room for inserts is not
+/// asked: each insert holds the recording back for its length, and the delay may grow by as much as
+/// this computer's memory can hold (see <see cref="LiveAir.UnlimitedInsertRoom"/>).
 /// </summary>
 public partial class GoLiveDialog : Window
 {
@@ -55,17 +54,6 @@ public partial class GoLiveDialog : Window
         new(TimeSpan.Zero, "when first segment is ready", DelayStart.WhenFirstSegmentReady),
     };
 
-    private static readonly Choice[] Headrooms =
-    {
-        new(TimeSpan.Zero, "none - no inserts"),
-        new(TimeSpan.FromMinutes(1), "1 min"),
-        new(TimeSpan.FromMinutes(2), "2 min"),
-        new(TimeSpan.FromMinutes(5), "5 min"),
-        new(TimeSpan.FromMinutes(10), "10 min"),
-        new(TimeSpan.FromMinutes(15), "15 min"),
-        new(TimeSpan.FromMinutes(30), "30 min"),
-    };
-
     public GoLiveDialog(AppSettings settings, int rate)
     {
         InitializeComponent();
@@ -77,10 +65,6 @@ public partial class GoLiveDialog : Window
         DelayBox.SelectedItem = Delays.FirstOrDefault(d => d.Start == settings.LiveDelayStart &&
                                                            (d.Start != DelayStart.Fixed || (int)d.Value.TotalSeconds == settings.LiveDelaySeconds))
                                 ?? Delays[3];
-
-        HeadroomBox.ItemsSource = Headrooms;
-        HeadroomBox.SelectedItem = Headrooms.FirstOrDefault(h => (int)h.Value.TotalSeconds == settings.LiveHeadroomSeconds)
-                                   ?? Headrooms[3];
 
         // As the stream is now, which the playback deck may have changed since this window opened.
         WebStreamSettings stream = WebStream.Shared.Current;
@@ -263,11 +247,10 @@ public partial class GoLiveDialog : Window
         if (SummaryText is null) return;
 
         TimeSpan delay = (DelayBox.SelectedItem as Choice)?.Value ?? TimeSpan.Zero;
-        TimeSpan room = (HeadroomBox.SelectedItem as Choice)?.Value ?? TimeSpan.Zero;
 
         // 1080 lines, 4:2:2, two bytes a pixel: what one frame of the ring costs.
         double bytesPerSecond = 1920.0 * 1080 * 2 * _rate;
-        double gb = (delay + room).TotalSeconds * bytesPerSecond / 1e9;
+        double gb = delay.TotalSeconds * bytesPerSecond / 1e9;
 
         List<int> ports = ChosenPorts();
 
@@ -275,10 +258,10 @@ public partial class GoLiveDialog : Window
 
         SummaryText.Text =
             (start == DelayStart.Fixed
-                ? $"delay {TidalLock.Describe(delay)}, may grow to {TidalLock.Describe(delay + room)} with inserts\n"
+                ? $"delay {TidalLock.Describe(delay)}; inserts may grow it as far as memory holds\n"
                 : $"starts {TidalLock.DescribeStart(start, delay)}; the delay is however much is recorded " +
-                  $"by then, and may grow by {TidalLock.Describe(room)} with inserts\n") +
-            $"delay buffer about {gb:0.#} GB on disk\n" +
+                  "by then; inserts may grow it as far as memory holds\n") +
+            $"delay buffer about {gb:0.#} GB, before inserts\n" +
             (ports.Count == 0
                 ? StreamUrl().Length == 0
                     ? "IP only, but no address to send to - fill in Send to"
@@ -310,7 +293,7 @@ public partial class GoLiveDialog : Window
         Ports = ports;
         Delay = (DelayBox.SelectedItem as Choice)?.Value ?? TimeSpan.Zero;
         Start = (DelayBox.SelectedItem as Choice)?.Start ?? DelayStart.Fixed;
-        Headroom = (HeadroomBox.SelectedItem as Choice)?.Value ?? TimeSpan.Zero;
+        Headroom = LiveAir.UnlimitedInsertRoom;
 
         if (board is not null) _settings.LiveBoardIndex = board.Index;
         // The ports are kept as they were when going IP only, for the next time the card is used.
@@ -318,7 +301,6 @@ public partial class GoLiveDialog : Window
         _settings.LiveIpOnly = ipOnly;
         _settings.LiveDelaySeconds = (int)Delay.TotalSeconds;
         _settings.LiveDelayStart = Start;
-        _settings.LiveHeadroomSeconds = (int)Headroom.TotalSeconds;
 
         // The IP stream: switched for air whichever window it is switched from.
         WebStreamSettings now = WebStream.Shared.Current;

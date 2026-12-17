@@ -416,6 +416,7 @@ public partial class LiveEditWindow : Window
             // Ingest media: watched for new folders and dropped files, and low-res copies made
             // for anything without one.
             StartIngestWatch();
+            TidyIngestFolders(IngestRoot());
 
             // A loss is marked the moment it happens rather than at the next refresh, because
             // the operator watching the timeline when it happens is the one it matters to.
@@ -433,6 +434,7 @@ public partial class LiveEditWindow : Window
 
             WireLive();
             ShowUndo();
+            StartSavingEdits();
 
             Focus();
         };
@@ -963,6 +965,9 @@ public partial class LiveEditWindow : Window
             .ToDictionary(g => g.Key, g => (g.Min(p => p.StartFrame), g.Sum(p => p.Frames)),
                           StringComparer.OrdinalIgnoreCase);
 
+        // A recording seen for the first time this time has its kept edits put back.
+        LoadSavedEdits();
+
         DayText.Text = _dayFrames > _oneDay
             ? $"{_day:ddd d MMM yyyy}  →  {_day.AddDays((_dayFrames - 1) / _oneDay):ddd d MMM}"
             : _day.ToString("ddd d MMM yyyy");
@@ -1054,6 +1059,9 @@ public partial class LiveEditWindow : Window
         // The bookmarks of the day being left, in case one was typed and not yet written.
         SaveBookmarks();
 
+        // And the timeline's edits, while they are still counted from the day they were made on.
+        SaveEdits(wait: true);
+
         // Everything placed on the timeline keeps its moment. Frames count from the ruler day's
         // midnight, so moving the day moves every placement by a day's worth the other way -
         // otherwise an insert dropped at 23:58 would sit at 23:58 of the new day, and go to air
@@ -1093,6 +1101,7 @@ public partial class LiveEditWindow : Window
         Player.Source = null;
         DropStandby();
         _markIn = _markOut = null;
+        _lastMarkOut = null;
 
         LoadBookmarks();
         LoadClips();
@@ -1116,6 +1125,8 @@ public partial class LiveEditWindow : Window
         int cuts = _audioCuts.Count(c => c < before);
 
         if (finished.Count == 0 && sounds == 0 && cuts == 0) return;
+
+        KeepForgottenEdits(finished);
 
         foreach (Overlay overlay in finished)
         {
@@ -1256,7 +1267,7 @@ public partial class LiveEditWindow : Window
     /// </summary>
     private List<IngestItem> IngestItems() => _overlays
         .Where(o => o.Plan is not null)
-        .Select(o => new IngestItem(o.Path, o.Plan!.Value))
+        .Select(o => new IngestItem(o.Path, o.Plan!.Value, o.Id))
         .OrderBy(i => i.Plan.StartFrame)
         .ToList();
 
@@ -1268,10 +1279,14 @@ public partial class LiveEditWindow : Window
     /// FollowIngestSound). A deleted scene is left out too: the recording plays on under it, as it
     /// does on air, and FollowAudioLevel covers the picture and silences it. Neither is ever an
     /// insert or a cut, so leaving them out moves nothing on the ruler.
+    ///
+    /// The layers flattened, as air plays them: where a higher layer covers part of a lower item, the
+    /// lower one plays round it (see <see cref="IngestLayers"/>).
     /// </summary>
-    private List<IngestItem> PlayedItems() => _overlays
-        .Where(o => o.Plan is not null && !SoundOverRecording(o) && !o.IsBlank)
-        .Select(o => new IngestItem(o.Path, o.Plan!.Value))
+    private List<IngestItem> PlayedItems() => AirPieces()
+        .Select(p => p.Item)
+        .Where(i => i.Plan is not { Mode: not (IngestMode.Insert or IngestMode.Cut), Tracks: IngestTracks.AudioOnly } &&
+                    i.Plan.Mode != IngestMode.Blank)
         .OrderBy(i => i.Plan.StartFrame)
         .ToList();
 
@@ -1281,6 +1296,27 @@ public partial class LiveEditWindow : Window
 
     /// <summary>What the player currently has loaded from the ingest lane, if anything.</summary>
     private string? _onIngest;
+
+    /// <summary>
+    /// Which piece of the ingest lane is playing (<see cref="TimelineAt.Id"/>). The file alone does not
+    /// say: one file on two layers, or one item played round another, is several pieces of one path,
+    /// each from its own place in the file.
+    /// </summary>
+    private string? _onIngestId;
+
+    /// <summary>Whether <paramref name="at"/> is still the ingest piece the player has on.</summary>
+    private bool StillPlaying(TimelineAt at) =>
+        at.Path == _onIngest && at.OnIngest && (_onIngestId is null || at.Id == _onIngestId);
+
+    /// <summary>
+    /// Whether the next piece of the same file plays on from where the last one got to: the same file,
+    /// at the same speed, from the frame <paramref name="ruler"/> frames on. Pieces of one item split
+    /// round nothing in the file - a laid-over item running on into an insert below it - so no seek
+    /// is needed, and one would only make the picture stutter.
+    /// </summary>
+    private static bool CarriesOn(TimelineAt from, TimelineAt next, long ruler) =>
+        next.Path == from.Path && Math.Abs(next.Speed - from.Speed) < 0.0001 &&
+        Math.Abs(next.Offset - (from.Offset + ruler * from.Speed)) <= 2;
 
     /// <summary>
     /// Whether a block covers a frame of the ruler, as drawn.
@@ -1329,7 +1365,7 @@ public partial class LiveEditWindow : Window
     {
         if (overlay.Plan is not { } plan) return false;
 
-        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), IngestItems());
+        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan, overlay.Id), IngestItems());
 
         return rulerFrame >= at && rulerFrame < at + overlay.Frames;
     }
@@ -1360,6 +1396,7 @@ public partial class LiveEditWindow : Window
         if (leftIngest)
         {
             _onIngest = null;
+            _onIngestId = null;
             _loaded = null;
             _open = false;
             Player.SpeedRatio = 1;
@@ -1402,7 +1439,13 @@ public partial class LiveEditWindow : Window
 
             PreviewPlaceholder.Visibility = Visibility.Visible;
 
+            // The playhead on screen like any other seek: without this a window opened while a
+            // recording ran sat on midnight, the recording off the edge of an empty lane.
+            EnsureVisible(_at);
+            ShowScroll();
+
             Draw();
+            DrawOnAir();
             ShowPosition();
             return;
         }
@@ -1463,6 +1506,7 @@ public partial class LiveEditWindow : Window
 
         _seekedIngest = on.Offset;
         _seekedAt = DateTime.UtcNow;
+        _onIngestId = on.Id;
 
         bool swapped = false;
 
@@ -1901,10 +1945,11 @@ public partial class LiveEditWindow : Window
                       (on.Speed <= 0 ? 1 : 1 / on.Speed)))   // nudge past it
                 : _at + 1;
 
-            // Walk to the first frame the placement no longer covers, so the handover is exact
-            // rather than a guess that might land inside it again.
-            while (IngestTimeline.At(after, PlayedItems()).Path == _onIngest &&
-                   after < _dayFrames - 1)
+            // Walk to the first frame the piece no longer covers, so the handover is exact rather
+            // than a guess that might land inside it again. The piece, not the file: the same file
+            // can play on after it from somewhere else in it - the rest of an item another was laid
+            // over - and that is not to be stepped over.
+            while (StillPlaying(IngestTimeline.At(after, PlayedItems())) && after < _dayFrames - 1)
                 after++;
 
             bool was = _playing;
@@ -2184,8 +2229,7 @@ public partial class LiveEditWindow : Window
             {
                 long past = _at;
 
-                while (IngestTimeline.At(past, PlayedItems()).Path == _onIngest &&
-                       past < _dayFrames - 1)
+                while (StillPlaying(IngestTimeline.At(past, PlayedItems())) && past < _dayFrames - 1)
                     past++;
 
                 Seek(past);
@@ -2233,13 +2277,19 @@ public partial class LiveEditWindow : Window
                 // Where the placement begins on the ruler, so the file's own offset maps back.
                 long startedAt = _at - (long)Math.Round(on.Offset / Math.Max(0.0001, on.Speed));
 
+                long was = _at;
                 _at = startedAt + (long)Math.Round(into);
 
                 if (StoppedAtMarkOut()) return;
 
-                // Run off the end of the placement and the recording takes over again, which is
-                // a reload rather than a position change.
-                if (IngestTimeline.At(_at, PlayedItems()).Path != on.Path && !RunCutNow()) Seek(_at);
+                // Run off the end of the piece: whatever comes next is loaded, or sought to. The same
+                // file again is a seek all the same unless it carries straight on - a higher layer's
+                // item over this one, or this one's rest after it, is somewhere else in the file.
+                TimelineAt next = IngestTimeline.At(_at, PlayedItems());
+
+                if (next.Path == on.Path && next.Id != on.Id && CarriesOn(on, next, _at - was))
+                    _onIngestId = next.Id;
+                else if ((next.Path != on.Path || next.Id != on.Id) && !RunCutNow()) Seek(_at);
             }
             else Seek(_at);
         }
@@ -3034,7 +3084,6 @@ public partial class LiveEditWindow : Window
                 FontFamily = Mono,
                 MaxWidth = Math.Max(60, width / 2 - 20),
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                ToolTip = $"{segment.Clip.Name}\n{Stamp(segment.StartFrame)} - {Stamp(segment.EndFrame)}",
             };
 
             name.Measure(new Size(width, double.PositiveInfinity));
@@ -3059,7 +3108,7 @@ public partial class LiveEditWindow : Window
     /// </summary>
     private sealed class Overlay
     {
-        public required string Path { get; init; }
+        public required string Path { get; set; }
         public required long StartFrame { get; set; }
 
         /// <summary>
@@ -3071,6 +3120,9 @@ public partial class LiveEditWindow : Window
 
         public double GainDb { get; set; }
 
+        /// <summary>Which ingest layer it is on: 0 is V1, at the bottom. The higher layer plays over the lower one.</summary>
+        public int Layer { get; set; }
+
         /// <summary>How this item sits against the recording: the mode, its span, and which tracks go out.</summary>
         public IngestPlan? Plan { get; set; }
 
@@ -3078,7 +3130,7 @@ public partial class LiveEditWindow : Window
         /// Stable for the life of the placement, so the transmitter can tell a cue it has already
         /// played from a new one - the list it is handed is rebuilt whole on every edit.
         /// </summary>
-        public string Id { get; } = Guid.NewGuid().ToString("N");
+        public string Id { get; init; } = Guid.NewGuid().ToString("N");
 
         public string Name => Plan switch
         {
@@ -3102,12 +3154,32 @@ public partial class LiveEditWindow : Window
     private readonly List<Overlay> _overlays = new();
     private Overlay? _selected;
 
-    /// <summary>The sound of the selected item was picked up, on the ingest audio lane, rather than the item itself.</summary>
+    /// <summary>The sound of the selected item was picked up, on the lower half of its block, rather than the item itself.</summary>
     private bool _selectedSound;
 
     /// <summary>The ingest media item under a frame of the ruler, if any.</summary>
-    private Overlay? IngestAt(long rulerFrame) =>
-        _overlays.FirstOrDefault(o => o.IsMedia && HoldsOnRuler(o, rulerFrame));
+    /// <remarks>
+    /// The one that plays there: with the layers flattened, the item on top. Taken as the first in
+    /// the list that held the frame, it was the item underneath wherever V1 was listed first - its
+    /// level was what the preview played the top item's sound at.
+    /// </remarks>
+    private Overlay? IngestAt(long rulerFrame)
+    {
+        List<AirPiece> pieces = AirPieces().ToList();
+        List<IngestItem> played = pieces.Select(p => p.Item).ToList();
+
+        foreach (AirPiece piece in pieces)
+        {
+            if (piece.Item.Plan.HasNoMedia) continue;
+
+            long start = IngestTimeline.RulerStart(piece.Item, played);
+
+            if (rulerFrame >= start && rulerFrame < start + piece.Item.Plan.Frames && SourceOf(piece) is { } source)
+                return source;
+        }
+
+        return null;
+    }
 
     // ------------------------------------------------------------------ dropping a file
 
@@ -3181,6 +3253,9 @@ public partial class LiveEditWindow : Window
 
         if (Dropped(e) is not { } dropped) return;
 
+        // The ingest layer it was let go over; on the capture media it goes on V1.
+        int layer = ReferenceEquals(sender, IngestCanvas) ? LayerAt(e.GetPosition(IngestCanvas).Y) : 0;
+
         // Ingest media is listed by its low-res copy; what is placed - and goes to air - is the
         // high-res beside it. The timeline and monitor still play the low-res (PlayablePathFor).
         string path = IngestLibrary.MasterFor(dropped) ?? dropped;
@@ -3247,6 +3322,7 @@ public partial class LiveEditWindow : Window
                                        Captured, RefusedAt, hasVideo, hasAudio)
         {
             Owner = this,
+            Near = TimelinePointOnScreen(start),
         };
 
         if (ask.ShowDialog() != true) return;
@@ -3271,7 +3347,51 @@ public partial class LiveEditWindow : Window
             return;
         }
 
-        if (plan.Mode == IngestMode.Insert && !InsertFits(plan.Frames, out string? tooLong))
+        // An insert lengthens the whole timeline under every layer, so on a higher layer it is laid
+        // over instead: same place, same length, covering what is below.
+        string? movedDown = null;
+
+        if (layer > 0 && plan.Mode == IngestMode.Insert)
+        {
+            plan = IngestLayers.ForLayer(plan, layer);
+            movedDown = " Above V1 an insert is laid over what is below, so it went on as an overlay.";
+        }
+
+        // Above V1 it lies over whatever is on the ruler there - inserted media too, which has no
+        // frames of the recording of its own: anchored by how far into the inserts it starts.
+        (long Captured, long? Into)? anchor = layer > 0 ? IngestTimeline.Anchor(rulerStart, IngestItems()) : null;
+
+        if (anchor is { } a)
+            plan = plan with { StartFrame = a.Captured, IntoInserts = a.Into };
+
+        if (StackProblem(new Overlay { Path = path, StartFrame = plan.StartFrame, Plan = plan }, plan, layer,
+                         rulerStart, rulerStart + plan.Frames) is { } stackProblem)
+        {
+            Refuse(stackProblem);
+            return;
+        }
+
+        // Dropped inside an ingest item already there on the same layer: on top of it, which splits it round the new one.
+        Overlay? under = UnderDrop(rulerStart, plan, layer);
+        List<IngestItem> laidItems = IngestItems();
+
+        if (under is not null && !Editable(RulerSpan(under, laidItems).From))
+        {
+            Refuse($"{under.Name} has started going to air, so nothing can be laid on top of it now.");
+            return;
+        }
+
+        IReadOnlyList<(IngestPlan Plan, bool Dropped)> pieces = under is { Plan: { } underPlan }
+            ? IngestPlacement.LayOver(underPlan, rulerStart - RulerSpan(under, laidItems).From, plan)
+            : [(plan, true)];
+
+        // On a higher layer the dropped item starts where it was let go, whatever is below.
+        if (anchor is { } at && under is not null)
+            pieces = pieces.Select(p => p.Dropped ? (p.Plan with { StartFrame = at.Captured, IntoInserts = at.Into }, true) : p).ToList();
+
+        long inserted = pieces.Where(p => p.Dropped && p.Plan.Mode == IngestMode.Insert).Sum(p => p.Plan.Frames);
+
+        if (inserted > 0 && !InsertFits(inserted, out string? tooLong))
         {
             Refuse(tooLong!);
             return;
@@ -3280,13 +3400,17 @@ public partial class LiveEditWindow : Window
         var placed = new Overlay
         {
             Path = path,
-            StartFrame = plan.StartFrame,
-            Plan = plan,
+            StartFrame = pieces.First(p => p.Dropped).Plan.StartFrame,
+            Plan = pieces.First(p => p.Dropped).Plan,
+            Layer = layer,
         };
 
         Remember($"placing {placed.Name}");
 
-        _overlays.Add(placed);
+        if (under is not null)
+            LayOverItem(under, placed, pieces);
+        else
+            PlaceAtRuler(placed, rulerStart);
         _selected = placed;
         _selectedSound = false;
         _audioPiece = null;
@@ -3299,22 +3423,18 @@ public partial class LiveEditWindow : Window
                 : "."),
             @event: "liveedit.ingestplaced", correlation: placed.Id, file: path);
 
+        if (movedDown is not null || layer > 0)
+        {
+            LayerText.Text = $"{placed.Name} placed on V{layer + 1}.{movedDown}";
+            LayerText.Foreground = Brush(movedDown is null ? "Tc" : "Warn");
+        }
+
         PushCues("ingest media placed");
         Draw();
         DrawOnAir();
         ShowLayer();
     }
 
-    /// <summary>
-    /// Selects an ingest item's picture from the ingest lane, and puts the playhead there - a click
-    /// on any part of a timeline means "look at this moment".
-    /// </summary>
-    private void Ingest_Click(object sender, MouseButtonEventArgs e) =>
-        PickIngest(e.GetPosition(IngestCanvas).X, IngestCanvas.ActualWidth, sound: false);
-
-    /// <summary>Picks up one ingest item's sound from the ingest audio lane.</summary>
-    private void IngestAudio_Click(object sender, MouseButtonEventArgs e) =>
-        PickIngest(e.GetPosition(IngestAudioCanvas).X, IngestAudioCanvas.ActualWidth, sound: true);
 
     private void PickIngest(double x, double width, bool sound)
     {
@@ -3329,7 +3449,8 @@ public partial class LiveEditWindow : Window
         }
 
         _audioPiece = null;
-        _selected = _overlays.FirstOrDefault(o => (sound ? o.HasAudio : o.HasVideo) && HoldsOnRuler(o, frame));
+        _selected = _overlays.Where(o => (sound ? o.HasAudio : o.HasVideo) && HoldsOnRuler(o, frame))
+                             .OrderByDescending(o => o.Layer).FirstOrDefault();
         _selectedSound = sound && _selected is not null;
 
         Pause();
@@ -3337,7 +3458,7 @@ public partial class LiveEditWindow : Window
 
         ShowLayer();
         Focus();
-        StartScrub(sound ? IngestAudioCanvas : IngestCanvas, frame);
+        StartScrub(IngestCanvas, frame);
     }
 
     /// <summary>
@@ -3350,7 +3471,7 @@ public partial class LiveEditWindow : Window
         List<IngestItem> items = IngestItems();
 
         return _overlays.FirstOrDefault(o => o.Plan is { Mode: IngestMode.Cut } plan &&
-                   Math.Abs(IngestTimeline.RulerStart(new IngestItem(o.Path, plan), items) - rulerFrame) <= near);
+                   Math.Abs(IngestTimeline.RulerStart(new IngestItem(o.Path, plan, o.Id), items) - rulerFrame) <= near);
     }
 
     /// <summary>
@@ -3384,7 +3505,7 @@ public partial class LiveEditWindow : Window
     {
         if (_selected is not { HasAudio: true, Plan: { } plan } overlay) return;
 
-        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), IngestItems());
+        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan, overlay.Id), IngestItems());
 
         if (!Editable(at))
         {
@@ -3421,7 +3542,7 @@ public partial class LiveEditWindow : Window
 
         // What goes to air can only be changed ahead of the no touch zone. An item that has
         // started, or is about to, stays: its media is open and the transmitter is committed.
-        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, placed), IngestItems());
+        long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, placed, overlay.Id), IngestItems());
 
         if (!Editable(at))
         {
@@ -3506,26 +3627,10 @@ public partial class LiveEditWindow : Window
             return;
         }
 
-        LayerText.Text = $"{overlay.Name}  {plan.Mode}: " +
+        LayerText.Text = $"V{overlay.Layer + 1}  {overlay.Name}  {plan.Mode}: " +
                          IngestPlacement.Describe(plan, _rate) + "   Del removes";
 
         LayerText.Foreground = Brush("Accent");
-    }
-
-    /// <summary>
-    /// Shows the two ingest lanes once there is ingest media on the timeline, and takes them away
-    /// again when there is none, so all four lanes - or the two - share the height equally.
-    /// </summary>
-    private void ShowIngestLanes()
-    {
-        GridLength want = _overlays.Any(o => o.IsMedia)
-            ? new GridLength(1, GridUnitType.Star)
-            : new GridLength(0);
-
-        if (IngestRow.Height == want) return;
-
-        IngestRow.Height = want;
-        IngestAudioRow.Height = want;
     }
 
     // ------------------------------------------------------------------ transport
@@ -3642,6 +3747,15 @@ public partial class LiveEditWindow : Window
     /// </summary>
     private void Mark(bool inPoint)
     {
+        // Near the last mark out, or the edge of an edit already made, the mark goes exactly on
+        // it - and the playhead with it, so the picture is the frame marked. Back to back edits by
+        // pointer and key were a frame or two apart, or overlapping. Shift marks where the playhead is.
+        if (Keyboard.Modifiers != ModifierKeys.Shift && SnapMark(_at, inPoint) is { } snapped && snapped != _at)
+        {
+            if (_playing) _at = snapped;
+            else Seek(snapped);
+        }
+
         bool cleared;
 
         if (inPoint)
@@ -3663,6 +3777,7 @@ public partial class LiveEditWindow : Window
             else
             {
                 _markOut = _at;
+                _lastMarkOut = _at;
                 if (_markIn is { } i && i >= _at) _markIn = null;
             }
         }
@@ -3672,6 +3787,73 @@ public partial class LiveEditWindow : Window
 
         Draw();
         ShowPosition();
+    }
+
+    /// <summary>
+    /// A frame of the ruler as a point on the screen, in device pixels: where it is across the
+    /// timeline, at the timeline's top edge. Off the visible stretch it is the nearer end. Null
+    /// when the timeline is not on screen.
+    /// </summary>
+    private Point? TimelinePointOnScreen(long rulerFrame)
+    {
+        double width = TrackCanvas.ActualWidth;
+        if (width <= 1 || !TrackCanvas.IsVisible) return null;
+
+        double x = TimelineZoom.XOf(rulerFrame, ViewStart, ViewSpan, width)
+                   ?? (rulerFrame < ViewStart ? 0 : width);
+
+        try { return RulerCanvas.PointToScreen(new Point(Math.Clamp(x, 0, width), 0)); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    /// <summary>How near, in pixels of the timeline, a mark has to be put to go onto an edge.</summary>
+    private const double MarkSnapPixels = 8;
+
+    /// <summary>
+    /// The last mark out set, kept after the marks are used and cleared, so the next edit's mark
+    /// in can go exactly where that one ended.
+    /// </summary>
+    private long? _lastMarkOut;
+
+    /// <summary>
+    /// Where a mark put at <paramref name="frame"/> goes instead: the nearest within
+    /// <see cref="MarkSnapPixels"/> of the last mark out, the ends of the edits on the timeline
+    /// (ingest media, deleted scenes, scene cuts), and the other mark. Null when none is near.
+    /// The window is pixels rather than frames so it means the same at every zoom: at a frame
+    /// view a mark three frames off is meant; zoomed out to the hour it cannot be.
+    /// </summary>
+    private long? SnapMark(long frame, bool inPoint)
+    {
+        double width = TrackCanvas.ActualWidth;
+        if (width <= 1) return null;
+
+        long window = (long)Math.Floor(MarkSnapPixels * ViewSpan / width);
+        if (window < 1) return null;
+
+        var edges = new List<long>();
+
+        // Not for the out mark being dragged: the last one set is where it started from, and it
+        // would be pulled back there.
+        if (_lastMarkOut is { } lastOut && !(_markDrag == false)) edges.Add(lastOut);
+
+        List<IngestItem> items = IngestItems();
+
+        foreach (Overlay overlay in _overlays)
+        {
+            if (overlay.Plan is null) continue;
+
+            (long from, long to) = RulerSpan(overlay, items);
+            edges.Add(from);
+            if (to != from) edges.Add(to);
+        }
+
+        long? best = null;
+
+        foreach (long edge in edges)
+            if (Math.Abs(edge - frame) <= window && (best is not { } b || Math.Abs(edge - frame) < Math.Abs(b - frame)))
+                best = edge;
+
+        return best;
     }
 
     // ------------------------------------------------------------------ dragging a mark
@@ -3749,7 +3931,22 @@ public partial class LiveEditWindow : Window
 
         if (e.LeftButton != MouseButtonState.Pressed) { EndMarkDrag(); return; }
 
+        DragMarkTo(inPoint, x);
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Moves the mark being dragged to the frame under <paramref name="x"/> on the timeline, and the
+    /// playhead with it so the picture shows the frame the mark is on - dragging a mark is seeking with
+    /// it. In stays before out by at least a frame.
+    /// </summary>
+    private void DragMarkTo(bool inPoint, double x)
+    {
         long frame = TimelineZoom.FrameAt(x, ViewStart, ViewSpan, TrackCanvas.ActualWidth, _dayFrames - 1);
+
+        // Onto the edge of an edit, or the last mark out, when near one - as marking with the key
+        // does. Shift held drags it freely.
+        if (Keyboard.Modifiers != ModifierKeys.Shift && SnapMark(frame, inPoint) is { } snapped) frame = snapped;
 
         if (inPoint)
         {
@@ -3770,7 +3967,6 @@ public partial class LiveEditWindow : Window
         _markDragMoved = true;
 
         Seek(frame);
-        e.Handled = true;
     }
 
     private void Mark_Up(object sender, MouseButtonEventArgs e)
@@ -3789,10 +3985,12 @@ public partial class LiveEditWindow : Window
         if (_markDrag is not { } inPoint) return;
 
         _markDrag = null;
-        TrackCanvas.ReleaseMouseCapture();
+        if (Mouse.Captured is UIElement held) held.ReleaseMouseCapture();
         TrackCanvas.Cursor = null;
 
         if (!_markDragMoved) return;
+
+        if (!inPoint && _markOut is { } dropped) _lastMarkOut = dropped;
 
         // Into the EDL log where it was let go, as if it had been marked there.
         LogMark(inPoint, cleared: false);
@@ -4047,6 +4245,9 @@ public partial class LiveEditWindow : Window
     {
         LeaveRecordingView();
 
+        // The recording is one block, picture and sound: a click on a pair's name chooses what is heard.
+        if (TrackClicked(e)) return;
+
         Pause();
 
         // What was clicked, as well as where. The playhead moves either way - that is the
@@ -4083,15 +4284,19 @@ public partial class LiveEditWindow : Window
             _markIn = from;
             _markOut = to;
         }
-        else if (_selected is { IsMedia: false })
+        else
         {
+            // The recording itself: picture and sound are one block, so the click also picks up the
+            // piece of its sound there - for C, [ and ] and the level buttons - as the sound lane did.
             _selected = null;
+            _selectedSound = false;
+            _audioPiece = AudioPieceAt(under);
         }
 
         ShowLayer();
 
         // A click only seeks and selects: no details card pops up over the timeline. A
-        // bookmark's note is still on its tooltip and on Up / Down.
+        // bookmark's note is on Up / Down.
         HideDetails();
 
         Seek(under);
@@ -4409,7 +4614,7 @@ public partial class LiveEditWindow : Window
             RulerCanvas.Children.Add(label);
         }
 
-        double height = Math.Max(24, TrackCanvas.ActualHeight - 24);
+        double height = Math.Max(24, TrackCanvas.ActualHeight - 2);
 
         if (!_infinite) DrawOneBar(width, start, span, height);
 
@@ -4641,8 +4846,7 @@ public partial class LiveEditWindow : Window
         // which would put it at a time it is not.
         // No card of timecodes over the range: the marks are drawn, labelled and draggable, and
         // their timecodes are in the EDL log.
-        DrawMark(_markIn, "IN");
-        DrawMark(_markOut, "OUT");
+        PlaceMarkLines(start, span, width);
 
         GreyCovered(TrackCanvas, width, start, span, height, sound: false);
         DrawBlanks(TrackCanvas, width, start, span, height, sound: false);
@@ -4651,49 +4855,19 @@ public partial class LiveEditWindow : Window
         DrawBookmarks(width, start, span, height);
         DrawDrops(width, start, span, height);
 
-        void DrawMark(long? at, string label)
-        {
-            if (at is not { } frame) return;
-            if (TimelineZoom.XOf(frame, start, span, width) is not { } x) return;
-
-            TrackCanvas.Children.Add(new Rectangle
-            {
-                Width = 2,
-                Height = height,
-                Fill = Brush("Ok"),
-                Margin = new Thickness(x, 0, 0, 0),
-            });
-
-            var tag = new TextBlock
-            {
-                Text = label,
-                Foreground = Brush("Ok"),
-                FontFamily = Mono,
-                FontSize = 8.5,
-                FontWeight = FontWeights.Bold,
-            };
-
-            // Inside the window: a label hard against the right edge would be clipped, so the
-            // OUT tag sits to the left of its line when there is no room to its right.
-            Canvas.SetLeft(tag, x + 4 + 24 > width ? Math.Max(0, x - 26) : x + 4);
-            Canvas.SetTop(tag, height - 14);
-            TrackCanvas.Children.Add(tag);
-        }
-
         // Off the window, it is not drawn at all - at x 0 it read as the playhead having wrapped round
         // to the left edge.
         Playhead.Margin = new Thickness(TimelineZoom.XOf(_at, start, span, width) ?? -10, 0, 0, 0);
 
         DrawIngest(width, start, span);
         DrawGraphics(width, start, span);
-        DrawIngestAudio(width, start, span);
         DrawAudio(width, start, span);
     }
 
     /// <summary>
-    /// The ingest lane: the picture of what has been laid into this recording, on its own track
-    /// above the segments. An audio-only item has no picture here; its sound is on the ingest audio
-    /// lane. A stretched item is dashed, so a fit-to-fill reads as "not at its own speed" without
+    /// The ingest layers: what has been laid into this recording, each item one block in its layer's
+    /// band - one file, picture and sound together, its waveform drawn inside it. Where a higher layer covers a lower item, that
+    /// part of the lower item is shaded: air plays the top one. A stretched item is dashed, so a fit-to-fill reads as "not at its own speed" without
     /// having to be clicked.
     /// </summary>
     private void DrawIngest(double width, long start, long span)
@@ -4702,96 +4876,139 @@ public partial class LiveEditWindow : Window
 
         ShowIngestLanes();
 
-        double height = Math.Max(10, IngestCanvas.ActualHeight - 6);
+        if (IngestCanvas.ActualHeight <= 4) return;
 
         List<IngestItem> items = IngestItems();
+        long? airedTo = OnAirFrame();
 
-        foreach (Overlay overlay in _overlays.Where(o => o.HasVideo))
+        double X(long rulerFrame) => (rulerFrame - start) / (double)span * width;
+
+        // The layers' bands, a line between each.
+        for (int layer = 0; layer < _ingestLayers; layer++)
+        {
+            (double top, double h) = LayerBand(layer);
+
+            if (top > 0)
+                IngestCanvas.Children.Add(new Rectangle
+                {
+                    Width = width, Height = 1, Fill = Brush("Line"), Margin = new Thickness(0, top, 0, 0), IsHitTestVisible = false,
+                });
+        }
+
+        // What a higher layer covers, for shading the part of a lower item that does not play.
+        var spans = _overlays
+            .Where(o => o.Plan is { } p && IngestLayers.CanStack(p))
+            .Select(o => (Item: o, Span: RulerSpan(o, items)))
+            .ToList();
+
+        foreach (Overlay overlay in _overlays.Where(o => o.IsMedia))
         {
             IngestPlan plan = overlay.Plan!.Value;
 
             // Where it sits on the ruler, which inserts before it have pushed along.
-            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), items);
+            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan, overlay.Id), items);
+            long end = at + overlay.Frames;
 
-            if (at + overlay.Frames < start || at > start + span) continue;
+            if (end < start || at > start + span) continue;
 
-            double from = Math.Max(0, (at - start) / (double)span * width);
-            double to = Math.Min(width, (at + overlay.Frames - start) / (double)span * width);
+            double from = Math.Max(0, X(at));
+            double to = Math.Min(width, X(end));
 
-            bool chosen = ReferenceEquals(overlay, _selected) && !_selectedSound;
+            (double top, double h) = LayerBand(overlay.Layer);
+            double blockHeight = Math.Max(6, h - 4);
 
-            // Already gone to air: orange, as the recording under it is.
-            bool aired = OnAirFrame() is { } air && at + overlay.Frames <= air;
+            // The waveform across the whole block, faint, behind the name: picture and sound are one.
+            double soundTop = top + 3;
+            double soundHeight = Math.Max(4, blockHeight - 2);
 
-            IngestCanvas.Children.Add(new Rectangle
+            bool aired = airedTo is { } air && end <= air;
+            bool chosen = ReferenceEquals(overlay, _selected);
+
+            // One block for the whole item, picture and sound: it is one file.
             {
-                Width = Math.Max(2, to - from),
-                Height = height,
-                RadiusX = 3,
-                RadiusY = 3,
-                Fill = aired ? AiredFill : IngestItemFill,
-                Stroke = Brush(chosen ? "Tc" : aired ? "Warn" : "Accent"),
-                StrokeThickness = chosen ? 2 : 1,
-                StrokeDashArray = plan.Stretched ? Dash32 : null,
-                Margin = new Thickness(from, 3, 0, 0),
-                ToolTip = $"{overlay.Name}\n{plan.Mode}: {IngestPlacement.Describe(plan, _rate)}",
-            });
+                IngestCanvas.Children.Add(new Rectangle
+                {
+                    Width = Math.Max(2, to - from),
+                    Height = blockHeight,
+                    RadiusX = 3,
+                    RadiusY = 3,
+                    Fill = aired ? AiredFill : IngestItemFill,
+                    Stroke = Brush(chosen ? "Tc" : aired ? "Warn" : "Accent"),
+                    StrokeThickness = chosen ? 2 : 1,
+                    StrokeDashArray = plan.Stretched ? Dash32 : null,
+                    Margin = new Thickness(from, top + 2, 0, 0),
+                });
 
-            // The part of a marked range this covers but does not fill - a replace shorter than
-            // its range - outlined, because that stretch is the original carrying on.
-            if (plan.Covers > plan.Frames)
-            {
-                double coversTo = Math.Min(width, (at + plan.Covers - start) / (double)span * width);
+                // The part of a marked range this covers but does not fill - a replace shorter than
+                // its range - outlined, because that stretch is the original carrying on.
+                if (plan.Covers > plan.Frames)
+                {
+                    double coversTo = Math.Min(width, X(at + plan.Covers));
 
-                if (coversTo > to)
+                    if (coversTo > to)
+                        IngestCanvas.Children.Add(new Rectangle
+                        {
+                            Width = coversTo - to,
+                            Height = blockHeight,
+                            Fill = Brushes.Transparent,
+                            Stroke = Brush("Muted"),
+                            StrokeThickness = 1,
+                            StrokeDashArray = Dash23,
+                            Margin = new Thickness(to, top + 2, 0, 0),
+                        });
+                }
+
+                if (to - from > 50)
+                {
+                    var name = new TextBlock
+                    {
+                        Text = $"{overlay.Name}   {plan.Mode}" +
+                               (plan.Stretched ? $" {plan.Speed:0.###}x" : "") +
+                               (plan.Tracks == IngestTracks.VideoOnly ? "   video only" : plan.Tracks == IngestTracks.AudioOnly ? "   audio only" : "") +
+                               (overlay.GainDb != 0 ? $"   {Db(overlay.GainDb)}" : ""),
+                        Foreground = (Brush)FindResource("Text"),
+                        FontSize = 9.5,
+                        FontFamily = Mono,
+                        MaxWidth = Math.Max(20, to - from - 8),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        IsHitTestVisible = false,
+                    };
+
+                    Canvas.SetLeft(name, from + 5);
+                    Canvas.SetTop(name, top + 4);
+                    Panel.SetZIndex(name, 1);   // over the waveform drawn after it
+                    IngestCanvas.Children.Add(name);
+                }
+            }
+
+            if (plan.HasAudio)
+                DrawIngestSound(overlay, plan, at, end, from, to, soundTop, soundHeight, width, start, span, airedTo);
+
+            // Covered by an item on a higher layer: that part does not play, picture or sound. An
+            // insert too: the higher item plays in its place there.
+            if (!plan.HasNoMedia)
+                foreach ((Overlay above, (long aFrom, long aTo)) in spans)
+                {
+                    if (above.Layer <= overlay.Layer || aTo <= at || aFrom >= end) continue;
+
+                    double c0 = Math.Max(from, X(Math.Max(at, aFrom)));
+                    double c1 = Math.Min(to, X(Math.Min(end, aTo)));
+                    if (c1 - c0 < 1) continue;
+
                     IngestCanvas.Children.Add(new Rectangle
                     {
-                        Width = coversTo - to,
-                        Height = height,
-                        Fill = Brushes.Transparent,
-                        Stroke = Brush("Muted"),
-                        StrokeThickness = 1,
-                        StrokeDashArray = Dash23,
-                        Margin = new Thickness(to, 3, 0, 0),
-                        ToolTip = "the rest of the marked range - the original plays on here",
+                        Width = c1 - c0,
+                        Height = h - 3,
+                        Fill = LayerCoveredFill,
+                        Margin = new Thickness(c0, top + 2, 0, 0),
+                        IsHitTestVisible = false,
                     });
-            }
-
-            if (to - from > 50)
-            {
-                var name = new TextBlock
-                {
-                    Text = $"{overlay.Name}   {plan.Mode}" +
-                           (plan.Stretched ? $" {plan.Speed:0.###}x" : "") +
-                           (plan.Tracks == IngestTracks.VideoOnly ? "   video only" : ""),
-
-                    Foreground = (Brush)FindResource("Text"),
-                    FontSize = 9.5,
-                    FontFamily = Mono,
-                    MaxWidth = Math.Max(20, to - from - 8),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    IsHitTestVisible = false,
-                };
-
-                Canvas.SetLeft(name, from + 5);
-                Canvas.SetTop(name, 9);
-                IngestCanvas.Children.Add(name);
-            }
+                }
         }
-
-        var label = new TextBlock
-        {
-            Text = "INGEST",
-            Foreground = Brush("Accent"),
-            FontFamily = Mono,
-            FontSize = 9.5,
-            IsHitTestVisible = false,
-        };
-
-        Canvas.SetLeft(label, 4);
-        Canvas.SetTop(label, height - 10);
-        IngestCanvas.Children.Add(label);
     }
+
+    /// <summary>Over the part of an item a higher layer plays over instead.</summary>
+    private static readonly Brush LayerCoveredFill = Frozen(new SolidColorBrush(Color.FromArgb(0xA0, 0x0B, 0x0F, 0x14)));
 
     /// <summary>
     /// The deleted scenes, across the segments: each a mark at the join where the recording either
@@ -4805,7 +5022,7 @@ public partial class LiveEditWindow : Window
         foreach (Overlay overlay in _overlays.Where(o => o.Plan is { Mode: IngestMode.Cut }))
         {
             IngestPlan plan = overlay.Plan!.Value;
-            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), items);
+            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan, overlay.Id), items);
 
             if (TimelineZoom.XOf(at, start, span, width) is not { } x) continue;
 
@@ -4817,7 +5034,6 @@ public partial class LiveEditWindow : Window
                 Height = height,
                 Fill = Brush(chosen ? "Tc" : "Bad"),
                 Margin = new Thickness(Math.Max(0, x - 1), 0, 0, 0),
-                ToolTip = $"Scene deleted: {IngestPlacement.Describe(plan, _rate)}",
             });
 
             var tag = new Border
@@ -4925,6 +5141,9 @@ public partial class LiveEditWindow : Window
             _exportCancel?.Cancel();
         }
 
+        // The timeline as left, so it is there when Live Edit is opened again.
+        StopSavingEdits();
+
         _closed = true;
 
         UnwireLive();
@@ -4996,6 +5215,8 @@ public partial class LiveEditWindow : Window
         ImportGraphicsButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
         AddTextButton.Visibility = graphics ? Visibility.Visible : Visibility.Collapsed;
         AddXmlButton.Visibility = xml ? Visibility.Visible : Visibility.Collapsed;
+
+        ShowTabMonitor();
 
         // The XML text shown to be placed comes and goes with the tab.
         ShowGraphicsPreview(force: true);
@@ -5138,6 +5359,149 @@ public partial class LiveEditWindow : Window
     /// open master. When the range reaches into it, <paramref name="waitFor"/> is that master's
     /// start, and the caller waits for it to close rather than cutting from the proxies.
     /// </summary>
+    /// <summary>
+    /// A marked range of the ruler planned for export: the recording frames the timeline shows
+    /// there, a run for each stretch it plays straight through, each planned as
+    /// <see cref="PlanRange"/> does and laid end to end. <paramref name="runStarts"/> says where in
+    /// the parts each run after the first begins.
+    ///
+    /// Marks are ruler frames. Handed to <see cref="PlanRange"/> as they were, the export came from
+    /// too early by every insert before the marks and too late by every deleted scene.
+    /// </summary>
+    /// <remarks>
+    /// <b>Ingest media in the range</b> goes into the export as well, as the timeline plays it: then
+    /// <paramref name="timeline"/> is each stretch in order, the recording's and the media's, for
+    /// <see cref="TimelineExport"/> to render, and the parts are what to show for it. Null when the
+    /// range is the recording alone, which is cut by stream copy as before.
+    /// </remarks>
+    private (IReadOnlyList<RangePart> Parts, string Extension, bool Masters) PlanMarked(
+        long rulerIn, long rulerOut, out DateTime? waitFor, out IReadOnlyList<int> runStarts, out string? problem,
+        out IReadOnlyList<ExportSegment>? timeline)
+    {
+        waitFor = null;
+        runStarts = [];
+        problem = null;
+        timeline = null;
+
+        if (SoundExtent() is not { } extent) return ([], ".mp4", false);
+
+        // What plays there, the layers flattened: the item on top where they overlap.
+        IReadOnlyList<AirPiece> air = AirPieces();
+        IReadOnlyList<TimelineSpan> spans = IngestTimeline.Spans(rulerIn, rulerOut, extent.First, extent.End,
+                                                                 air.Select(p => p.Item).ToList());
+
+        if (spans.Any(s => s.Item is not null))
+            return PlanTimeline(spans, air, out waitFor, out problem, out timeline);
+
+        IReadOnlyList<(long From, long To)> runs =
+            IngestTimeline.RecordingRuns(rulerIn, rulerOut, extent.First, extent.End, IngestItems());
+
+        var parts = new List<RangePart>();
+        var starts = new List<int>();
+        string? extension = null;
+        bool? masters = null;
+
+        foreach ((long from, long to) in runs)
+        {
+            (IReadOnlyList<RangePart> runParts, string runExtension, bool runMasters) = PlanRange(from, to, out DateTime? waits);
+
+            waitFor ??= waits;
+            if (runParts.Count == 0) continue;
+
+            if (masters is { } m && m != runMasters)
+            {
+                problem = "Part of the marked range has its high-res masters and part only the low-res copies, so it cannot be cut as one. Mark either side of the change.";
+                return ([], runExtension, false);
+            }
+
+            masters = runMasters;
+            extension ??= runExtension;
+
+            if (parts.Count > 0) starts.Add(parts.Count);
+            parts.AddRange(runParts);
+        }
+
+        runStarts = starts;
+        return (parts, extension ?? ".mp4", masters ?? false);
+    }
+
+    /// <summary>
+    /// A marked range with ingest media in it, planned stretch by stretch: the recording's cut as
+    /// <see cref="PlanRange"/> cuts it, the media from where it plays. Media laid over the recording
+    /// with only its picture or only its sound takes the other from the recording under it, as on air.
+    /// </summary>
+    private (IReadOnlyList<RangePart> Parts, string Extension, bool Masters) PlanTimeline(
+        IReadOnlyList<TimelineSpan> spans, IReadOnlyList<AirPiece> air,
+        out DateTime? waitFor, out string? problem, out IReadOnlyList<ExportSegment>? timeline)
+    {
+        waitFor = null;
+        problem = null;
+        timeline = null;
+
+        var segments = new List<ExportSegment>();
+        var shown = new List<RangePart>();
+        bool? masters = null;
+        DateTime? waits = null;
+
+        // The recording's frames for a stretch, all from masters or all from proxies.
+        IReadOnlyList<RangePart>? Recording(long captured, long frames, out string? mixed)
+        {
+            mixed = null;
+            (IReadOnlyList<RangePart> parts, _, bool fromMasters) = PlanRange(captured, captured + frames, out DateTime? opens);
+            waits ??= opens;
+
+            if (parts.Count == 0) return null;
+
+            if (masters is { } m && m != fromMasters)
+            {
+                mixed = "Part of the marked range has its high-res masters and part only the low-res copies, so it cannot be cut as one. Mark either side of the change.";
+                return null;
+            }
+
+            masters = fromMasters;
+            return parts;
+        }
+
+        foreach (TimelineSpan span in spans)
+        {
+            if (span.Item is not { } item)
+            {
+                IReadOnlyList<RangePart>? parts = Recording(span.CapturedFrom, span.Frames, out problem);
+                if (problem is not null) return ([], ".mp4", false);
+
+                segments.Add(new ExportSegment(span.Frames, parts));
+                if (parts is not null) shown.AddRange(parts);
+                continue;
+            }
+
+            IngestPlan plan = item.Plan;
+            Overlay? source = air.FirstOrDefault(p => p.Item.Id == item.Id) is { SourceId: not null } piece ? SourceOf(piece) : null;
+
+            // Laid over with only one track, the other is the recording's under it.
+            IReadOnlyList<RangePart>? under = null;
+
+            if (plan.Mode != IngestMode.Insert && !(plan.HasVideo && plan.HasAudio))
+            {
+                under = Recording(span.CapturedFrom, span.Frames, out problem);
+                if (problem is not null) return ([], ".mp4", false);
+            }
+
+            // From the high-res, as air plays it, where there is one.
+            string path = IngestLibrary.MasterFor(item.Path) ?? item.Path;
+
+            segments.Add(new ExportSegment(span.Frames, under, path, span.SourceOffset, plan.Speed,
+                                           plan.HasVideo, plan.HasAudio, source?.GainDb ?? 0));
+            shown.Add(new RangePart(path, span.SourceOffset, span.Frames));
+        }
+
+        waitFor = waits;
+        timeline = segments;
+
+        // With none of the recording in it, the export is made as one from masters would be.
+        bool high = masters ?? true;
+        return (shown, (high ? RecordingProfile.HighRes : RecordingProfile.LowRes).Extension, high);
+    }
+
     private (IReadOnlyList<RangePart> Parts, string Extension, bool Masters) PlanRange(
         long inFrame, long outFrame, out DateTime? waitFor)
     {
@@ -5230,7 +5594,13 @@ public partial class LiveEditWindow : Window
             return;
 
         (IReadOnlyList<RangePart> parts, string extension, bool masters) =
-            PlanRange(inFrame, outFrame, out DateTime? waitFor);
+            PlanMarked(inFrame, outFrame, out DateTime? waitFor, out _, out string? mixed, out _);
+
+        if (mixed is not null)
+        {
+            StoreText.Text = mixed;
+            return;
+        }
 
         if (parts.Count == 0 && waitFor is null)
         {
@@ -5308,7 +5678,7 @@ public partial class LiveEditWindow : Window
     {
         if (_waitingExport is not { } waiting || _listing) return;
 
-        PlanRange(waiting.In, waiting.Out, out DateTime? still);
+        PlanMarked(waiting.In, waiting.Out, out DateTime? still, out _, out _, out _);
 
         if (still is not null)
         {
@@ -5326,12 +5696,13 @@ public partial class LiveEditWindow : Window
     private void RunExport(string name, string metadata, long inFrame, long outFrame)
     {
         (IReadOnlyList<RangePart> parts, string extension, bool masters) =
-            PlanRange(inFrame, outFrame, out _);
+            PlanMarked(inFrame, outFrame, out _, out IReadOnlyList<int> runStarts, out string? mixed,
+                       out IReadOnlyList<ExportSegment>? timeline);
 
         if (parts.Count == 0 || Ffmpeg.Locate(_settings.FfmpegPath) is not { } ffmpeg)
         {
             HideExporting();
-            StoreText.Text = $"Export of {name} could not start: the range covers no finished media.";
+            StoreText.Text = mixed ?? $"Export of {name} could not start: the range covers no finished media.";
             return;
         }
 
@@ -5341,7 +5712,7 @@ public partial class LiveEditWindow : Window
         ActivityLog.Shared.Info(LogSource.App,
             $"EXPORT  {name}.{extension} into {folder}, from {new Timecode(inFrame, rate)} to "
           + $"{new Timecode(outFrame, rate)}, {parts.Count} segment"
-          + $"{(parts.Count == 1 ? "" : "s")}, from the {(masters ? "masters" : "proxies")}.",
+          + $"{(parts.Count == 1 ? "" : "s")}, from the {(masters ? "masters" : "proxies")}{(runStarts.Count > 0 ? $", in {runStarts.Count + 1} runs - the recording jumps at a deleted scene inside the range" : "")}{(timeline is not null ? $" - with the ingest media in it, as the timeline plays it: {timeline.Count(s => s.IsMedia)} piece(s) of media, rendered" : "")}.",
             @event: "liveedit.export",
             detail: metadata.Length > 0 ? metadata : null);
 
@@ -5361,21 +5732,24 @@ public partial class LiveEditWindow : Window
         _exportStarted = DateTime.Now;
         int progressQueued = 0;
 
-        Task.Run(() => RangeExport.Write(
-                     ffmpeg, folder, name, metadata, parts, rate, extension,
-                     // Off the dispatcher, so it hops back before touching the banner - at most one
-                     // update queued at a time, ffmpeg says how far it is twice a second.
-                     progress: p =>
-                     {
-                         if (Interlocked.Exchange(ref progressQueued, 1) == 1) return;
+        // Off the dispatcher, so it hops back before touching the banner - at most one update queued
+        // at a time, ffmpeg says how far it is twice a second.
+        void Progress(ExportProgress p)
+        {
+            if (Interlocked.Exchange(ref progressQueued, 1) == 1) return;
 
-                         Dispatcher.BeginInvoke(() =>
-                         {
-                             Volatile.Write(ref progressQueued, 0);
-                             if (!_closed && _exporting) ShowExporting($"{name}.{extension}", p.Stage, p.Fraction);
-                         });
-                     },
-                     cancel: cancel.Token))
+            Dispatcher.BeginInvoke(() =>
+            {
+                Volatile.Write(ref progressQueued, 0);
+                if (!_closed && _exporting) ShowExporting($"{name}.{extension}", p.Stage, p.Fraction);
+            });
+        }
+
+        // With ingest media in the range, the timeline rendered as it plays; the recording alone, cut.
+        Task.Run(() => timeline is not null
+                     ? TimelineExport.Write(ffmpeg, folder, name, metadata, timeline, rate, masters, Progress, cancel.Token)
+                     : RangeExport.Write(ffmpeg, folder, name, metadata, parts, rate, extension,
+                                         progress: Progress, cancel: cancel.Token, runStarts: runStarts))
             .ContinueWith(t =>
             {
                 _exportCancel = null;
@@ -5632,7 +6006,7 @@ public partial class LiveEditWindow : Window
     /// where the transmitter actually is.
     ///
     /// The note is written beside the line once the zoom is close enough that lines are not on
-    /// top of each other, and is on the tooltip at every zoom. Both, because at a day-wide view
+    /// top of each other (and in the EDL log at every zoom), because at a day-wide view
     /// thirty censor points are thirty lines three pixels apart and any label would be a smear -
     /// but the operator still needs to be able to ask which one is which.
     /// </summary>
@@ -5670,34 +6044,18 @@ public partial class LiveEditWindow : Window
         {
             (Bookmark mark, double x) = visible[i];
 
-            string tip = $"{Stamp(mark.Frame)}  -  {mark.Label}";
-
             TrackCanvas.Children.Add(new Rectangle
             {
                 Width = 2,
                 Height = height,
                 Fill = amber,
                 Margin = new Thickness(x, 0, 0, 0),
-                ToolTip = tip,
-            });
-
-            // A two-pixel line is almost impossible to hover deliberately, so an invisible
-            // wider strip over it carries the tooltip. Transparent rather than null fill - a
-            // null-filled shape is not hit-testable at all, which is the usual way this is got
-            // wrong and would leave the tooltip unreachable.
-            TrackCanvas.Children.Add(new Rectangle
-            {
-                Width = 11,
-                Height = height,
-                Fill = Brushes.Transparent,
-                Margin = new Thickness(Math.Max(0, x - 4.5), 0, 0, 0),
-                ToolTip = tip,
             });
 
             if (!named) continue;
 
             // The first row whose last label has ended before this one starts. Neither free
-            // means there is genuinely no room, and the note stays on the tooltip rather than
+            // means there is genuinely no room, and the note is left off rather than
             // being printed over a neighbour.
             int row = x >= rowRight[0] ? 0 : x >= rowRight[1] ? 1 : -1;
 
@@ -5736,7 +6094,6 @@ public partial class LiveEditWindow : Window
                 FontFamily = Mono,
                 MaxWidth = cap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                ToolTip = tip,
             };
 
             label.Measure(new Size(cap, double.PositiveInfinity));
@@ -5786,8 +6143,6 @@ public partial class LiveEditWindow : Window
 
             if (!marked.Add((int)x)) continue;
 
-            string tip = $"{Stamp(frame)}  -  {drop.Label}";
-
             // Drawn from the foot upwards rather than the full height, so a loss cannot be
             // mistaken for a bookmark at a glance and does not hide the picture behind it.
             TrackCanvas.Children.Add(new Rectangle
@@ -5796,18 +6151,6 @@ public partial class LiveEditWindow : Window
                 Height = Math.Max(8, height / 3),
                 Fill = Brushes.Black,
                 Margin = new Thickness(x, height - Math.Max(8, height / 3), 0, 0),
-                ToolTip = tip,
-            });
-
-            // A two-pixel mark cannot be hovered deliberately, so a transparent strip over it
-            // carries the tooltip - transparent and not null, or it is not hit-testable at all.
-            TrackCanvas.Children.Add(new Rectangle
-            {
-                Width = 11,
-                Height = Math.Max(8, height / 3),
-                Fill = Brushes.Transparent,
-                Margin = new Thickness(Math.Max(0, x - 4.5), height - Math.Max(8, height / 3), 0, 0),
-                ToolTip = tip,
             });
         }
     }

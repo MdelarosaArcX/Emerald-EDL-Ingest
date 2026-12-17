@@ -687,8 +687,11 @@ public sealed class LiveAirTransmitter : IDisposable
 
         // Frames of the media rather than of the recording: a stretched cue gets through its
         // media faster than the recording goes by.
-        TimeSpan? seek = late > 0
-            ? TimeSpan.FromSeconds(late * cue.Speed / _format.FrameRate)
+        // And from where in the file it starts: the rest of an item another was dropped on top of.
+        double into = late * cue.Speed + Math.Max(0, cue.SourceOffset);
+
+        TimeSpan? seek = into > 0
+            ? TimeSpan.FromSeconds(into / _format.FrameRate)
             : null;
 
         FrameSource? video = null;

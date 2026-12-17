@@ -38,6 +38,7 @@ public enum LiveAirState
 /// <param name="Speed">The media's rate multiplier. 1 except for fit-to-fill.</param>
 /// <param name="Tracks">Which of the media's tracks go to air. See <see cref="IngestTracks"/>.</param>
 /// <param name="GainDb">The level the media's sound is played at.</param>
+/// <param name="SourceOffset">Frames into the file it starts from: 0 from its top. See <see cref="IngestPlan.SourceOffset"/>.</param>
 public sealed record LiveCue(
     string Id,
     IngestMode Mode,
@@ -47,7 +48,8 @@ public sealed record LiveCue(
     long Covers,
     double Speed = 1,
     IngestTracks Tracks = IngestTracks.Both,
-    double GainDb = 0)
+    double GainDb = 0,
+    long SourceOffset = 0)
 {
     public string Name => Mode switch
     {
@@ -112,7 +114,12 @@ public static class LiveCues
                 _ => recordingFrame < cue.EndFrame,
             };
 
-            if (fires && (best is null || cue.RecordingFrame < best.RecordingFrame)) best = cue;
+            // At one frame the inserts go first, in the order listed: they go in before that frame,
+            // and what lays over the frame or cuts from it comes after them. Fired first, an overlay
+            // there would carry the recording past the frame, and the inserts would never play.
+            if (fires && (best is null || cue.RecordingFrame < best.RecordingFrame ||
+                          (cue.RecordingFrame == best.RecordingFrame && cue.Mode == IngestMode.Insert && best.Mode != IngestMode.Insert)))
+                best = cue;
         }
 
         return best;
@@ -237,6 +244,15 @@ public sealed class LiveAir : IEdlPlayback
     public TimeSpan Headroom { get; private set; }
 
     /// <summary>
+    /// The room for inserts asked for when going live, from Live Edit and from the playback deck
+    /// alike: in effect no limit. What the delay can really grow to is what the line holds - as much
+    /// as memory can spare, raw and then compressed (see DelayLine.RoomFrames) - and an insert past
+    /// that is still refused. Two hours is only how big the ring is made, on a disk that takes it
+    /// sparse.
+    /// </summary>
+    public static readonly TimeSpan UnlimitedInsertRoom = TimeSpan.FromHours(2);
+
+    /// <summary>
     /// Settles the headroom to what the line it was given actually holds beyond the delay - less
     /// than asked when it goes live from the line the capture deck keeps ready rather than opening
     /// a second ring. Live Edit refuses an insert that would need more, as it always has.
@@ -349,6 +365,14 @@ public sealed class LiveAir : IEdlPlayback
                     return new EdlReceipt(EdlVerdict.TooLate, revision.Version, revision.TransactionId,
                                           $"it changes recording frame {first:N0}, and air is committed " +
                                           $"through frame {committed:N0}.");
+
+                // In the middle of inserts: the recording frame they went in at has not gone out, but
+                // the insert playing and those before it there have.
+                if (_position is { CueId: { } playing } &&
+                    EdlDiff.ChangesPlayedInsert(_cues, revision.Cues, playing) is { } played)
+                    return new EdlReceipt(EdlVerdict.TooLate, revision.Version, revision.TransactionId,
+                                          $"it changes {played.Name} at recording frame {played.RecordingFrame:N0}, " +
+                                          "which has played or is playing on air now.");
             }
 
             _cues = revision.Cues;
@@ -384,14 +408,18 @@ public sealed class LiveAir : IEdlPlayback
     }
 
     /// <summary>
-    /// The last recording frame air has sent or is bound to: the frame just sent, or the end of a
-    /// cue's media while that is playing. Null when nothing has gone out.
+    /// The last recording frame air has sent or is bound to: the frame just sent, or the end of what
+    /// a cue laid over the recording covers while that is playing. Null when nothing has gone out.
+    ///
+    /// An insert covers none of the recording: while one plays, the recording waits at the frame it
+    /// went in before, which has not gone out - so what comes after it there can still change (see
+    /// <see cref="EdlDiff.ChangesPlayedInsert"/> for what cannot).
     /// </summary>
     private long? CommittedThrough()
     {
         if (_position is not { } at || at.RecordingFrame < 0) return null;
 
-        if (at.CueId is { } id && _cues.FirstOrDefault(c => c.Id == id) is { } playing)
+        if (at.CueId is { } id && _cues.FirstOrDefault(c => c.Id == id) is { Mode: not IngestMode.Insert } playing)
             return Math.Max(at.RecordingFrame, playing.EndFrame - 1);
 
         return at.RecordingFrame;

@@ -87,9 +87,48 @@ public partial class LiveEditWindow
         return folder.Length == 0 || _settings.XmlFileName.Length == 0 ? "" : Path.Combine(folder, _settings.XmlFileName);
     }
 
+    /// <summary>
+    /// The feed's set-up as kept in the database - one for the whole application, not per
+    /// recording. The first time, what settings.json has is taken over and kept.
+    /// </summary>
+    private void LoadXmlFeed()
+    {
+        try
+        {
+            if (Edits() is not { } store) return;
+
+            if (store.LoadValue<XmlFeedSetup>(XmlFeedSetup.Key) is { } kept) kept.ApplyTo(_settings);
+            else store.SaveValue(XmlFeedSetup.Key, XmlFeedSetup.From(_settings));
+        }
+        catch (Exception ex)
+        {
+            ActivityLog.Shared.Warn(LogSource.LiveEdit,
+                $"XML  the feed's set-up could not be read from the database ({ex.Message}); settings.json's is used.",
+                @event: "xml.storefailed");
+        }
+    }
+
+    /// <summary>Keeps the feed's set-up: in the database, and in settings.json as before.</summary>
+    private void SaveXmlFeed()
+    {
+        _settings.Save();
+
+        try
+        {
+            Edits()?.SaveValue(XmlFeedSetup.Key, XmlFeedSetup.From(_settings));
+        }
+        catch (Exception ex)
+        {
+            ActivityLog.Shared.Warn(LogSource.LiveEdit,
+                $"XML  the feed's set-up could not be kept in the database: {ex.Message}", @event: "xml.storefailed");
+        }
+    }
+
     /// <summary>From the window opening: the feed runs whichever tab is showing, so air follows the file.</summary>
     private void StartXml()
     {
+        LoadXmlFeed();
+
         if (!XmlFeed.TryFileName(_settings.XmlFileName, out string name)) name = "onair.xml";
         _settings.XmlFileName = name;
 
@@ -544,7 +583,7 @@ public partial class LiveEditWindow
     {
         if (fromX == _settings.XmlX && fromY == _settings.XmlY) return;
 
-        _settings.Save();
+        SaveXmlFeed();
 
         ActivityLog.Shared.Info(LogSource.LiveEdit, $"XML  text moved to {_settings.XmlX},{_settings.XmlY} on the screen.",
                                 @event: "xml.placed");
@@ -553,7 +592,7 @@ public partial class LiveEditWindow
     /// <summary>The tab's boxes have stopped changing: kept, and said once.</summary>
     private void XmlSettled()
     {
-        _settings.Save();
+        SaveXmlFeed();
 
         ActivityLog.Shared.Info(LogSource.LiveEdit,
             $"XML  text at {_settings.XmlX},{_settings.XmlY}, {_settings.XmlFont} {_settings.XmlFontSize:0.#}" +
@@ -647,6 +686,8 @@ public partial class LiveEditWindow
 
         string current = _xmlText is null ? "(nothing read yet)" : _xmlText.Length == 0 ? "(the file has no text)" : _xmlText;
         if (XmlCurrentText.Text != current) XmlCurrentText.Text = current;
+
+        ShowMonitorXml();
     }
 
     private void XmlBrowse_Click(object sender, RoutedEventArgs e)
@@ -701,7 +742,7 @@ public partial class LiveEditWindow
         }
 
         _settings.XmlHotFolder = folder;
-        _settings.Save();
+        SaveXmlFeed();
         XmlFolderBox.Text = folder;
 
         ActivityLog.Shared.Info(LogSource.LiveEdit,
@@ -727,7 +768,7 @@ public partial class LiveEditWindow
         if (string.Equals(name, _settings.XmlFileName, StringComparison.Ordinal)) return;
 
         _settings.XmlFileName = name;
-        _settings.Save();
+        SaveXmlFeed();
 
         ActivityLog.Shared.Info(LogSource.LiveEdit, $"XML  file name set to {name}: only it is read from the hot folder.",
                                 @event: "xml.file");
@@ -741,7 +782,7 @@ public partial class LiveEditWindow
         if (select == _settings.XmlSelect) return;
 
         _settings.XmlSelect = select;
-        _settings.Save();
+        SaveXmlFeed();
 
         ActivityLog.Shared.Info(LogSource.LiveEdit,
             select.Length == 0 ? "XML  reads all the text in the file." : $"XML  reads {select} from the file.",

@@ -341,19 +341,19 @@ public partial class LiveEditWindow
     private static readonly Brush WaveOffBrush = Frozen(new SolidColorBrush(Color.FromArgb(0x58, 0x8B, 0x98, 0xA8)));
     private static readonly Brush TrackLabelFill = Frozen(new SolidColorBrush(Color.FromArgb(0xE6, 0x16, 0x1B, 0x22)));
 
-    /// <summary>The audio row grows with its lanes, so four are still tall enough to read and to click.</summary>
+    /// <summary>How tall the capture media lane is with one sound pair: picture and sound, one block.</summary>
+    private const double CaptureLaneHeight = 80;
+
+    /// <summary>
+    /// The capture media lane grows with its sound pairs, so four are still tall enough to read and
+    /// to click. The timeline is as tall as its lanes; the rest of the window is the big screen's.
+    /// </summary>
     private void ShowTrackLanes()
     {
         int lanes = Math.Min(TrackLanes, 8);
 
-        var row = new GridLength(Math.Max(1, lanes * 0.5), GridUnitType.Star);
-        var timeline = new GridLength(286 + (lanes - 1) * 22);
-
-        if (AudioRow.Height != row) AudioRow.Height = row;
-        if (TimelineRow.Height != timeline) TimelineRow.Height = timeline;
-
-        var margin = new Thickness(lanes > 1 ? TrackLabelWidth + 8 : 48, 3, 0, 0);
-        if (AudioButtons.Margin != margin) AudioButtons.Margin = margin;
+        var row = new GridLength(CaptureLaneHeight + (lanes - 1) * 20);
+        if (CaptureRow.Height != row) CaptureRow.Height = row;
     }
 
     /// <summary>Each lane's name, over the lanes, the one heard marked.</summary>

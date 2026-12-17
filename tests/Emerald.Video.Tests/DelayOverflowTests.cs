@@ -93,7 +93,7 @@ public sealed class DelayOverflowTests : IDisposable
     }
 
     [Fact]
-    public void Without_a_working_ffmpeg_the_room_is_what_memory_holds()
+    public void Without_a_working_ffmpeg_the_room_reaches_onto_the_disk()
     {
         string fake = Path.Combine(_folder, "ffmpeg.exe");
         File.WriteAllText(fake, "not a program");
@@ -101,7 +101,7 @@ public sealed class DelayOverflowTests : IDisposable
         using DelayLine? line = Open(fake);
 
         Assert.False(line!.WaitForOverflow(TimeSpan.FromSeconds(20)));
-        Assert.Equal(line.MemoryRoomFrames, line.RoomFrames);
+        Assert.True(line.RoomFrames > line.MemoryRoomFrames, $"{line.RoomFrames} frames of room, {line.MemoryRoomFrames} in memory");
     }
 
     /// <summary>
@@ -167,6 +167,58 @@ public sealed class DelayOverflowTests : IDisposable
         Assert.Equal(0, line.Spilled);
         Assert.True(line.Compressed > 500, $"{line.Compressed} compressed");
         Assert.True(late == 0, $"{late} frames were later than the card could hide, {waits} waits in all");
+    }
+
+    /// <summary>
+    /// No memory left to compress into: an insert still grows the delay. Every frame past memory goes to the
+    /// ring's file on disk and comes back as it went in - picture, sound and place in the recording - with
+    /// none lost and none compressed.
+    /// </summary>
+    [Fact]
+    public void With_memory_full_frames_past_it_come_back_off_the_disk()
+    {
+        using DelayLine? line = Open();
+        if (line is null) return;
+
+        Assert.True(line.WaitForOverflow(TimeSpan.FromSeconds(20)));
+        DelayOverflow.Reserve = long.MaxValue / 4;
+
+        const int rate = 25, behind = 18 * rate, total = 26 * rate;
+        using DelayHold hold = line.Hold(0);
+        DelayFrameBuffer buffer = line.NewBuffer();
+        byte[] picture = Picture(0);
+        int read = 0;
+        var clock = Stopwatch.StartNew();
+
+        for (int n = 0; n < total; n++)
+        {
+            byte[] sound = Sound(n);
+            line.Write(Picture(n, picture), Hd.FrameBytes, sound, sound.Length, audioReal: true, recordingFrame: 7000 + n, audioChannels: Channels);
+
+            long at = n + 1 - behind;
+            hold.Move(Math.Max(0, at));
+            line.PrefetchAhead(Math.Max(0, at));
+
+            if (at >= 0)
+            {
+                DelayReadResult result = line.TryRead(at, buffer);
+
+                Assert.True(result == DelayReadResult.Ok, $"frame {at}: {result}, {line.Spilled} on disk, {line.CompressedLost} lost");
+                Assert.InRange(LevelOf(buffer.Video), Level(at) - 1, Level(at) + 1);
+                Assert.Equal(Sound(at), buffer.Audio.AsSpan(0, buffer.AudioBytes).ToArray());
+                Assert.Equal(7000 + at, buffer.RecordingFrame);
+                Assert.Equal(7000 + at, line.RecordingFrameAt(at));
+                read++;
+            }
+
+            long due = (long)(n + 1) * 1000 / rate;
+            if (due > clock.ElapsedMilliseconds) Thread.Sleep((int)(due - clock.ElapsedMilliseconds));
+        }
+
+        Assert.Equal(total - behind + 1, read);
+        Assert.True(line.Spilled > 100, $"{line.Spilled} frames on disk");
+        Assert.Equal(0, line.CompressedLost);
+        Assert.Equal(0, line.Compressed);
     }
 
     /// <summary>Runs the line at the recorder's pace, <paramref name="behind"/> frames back, for so many frames from where it is.</summary>
@@ -330,16 +382,16 @@ public sealed class DelayOverflowTests : IDisposable
         Assert.True(late == 0 && line.CompressedLost == 0, said);
     }
 
-    /// <summary>Little free memory: the room is what is kept for the delay, so an insert is refused before it is placed.</summary>
+    /// <summary>Little free memory: inserts are given room on the disk instead, as far as the ring and the volume go.</summary>
     [Fact]
-    public void With_no_memory_to_spare_there_is_no_room_for_inserts()
+    public void With_no_memory_to_spare_inserts_have_room_on_the_disk()
     {
         using DelayLine? line = Open();
         if (line is null) return;
 
         Assert.True(line.WaitForOverflow(TimeSpan.FromSeconds(20)));
         DelayOverflow.Reserve = long.MaxValue / 4;
-        Assert.Equal(line.MemoryRoomFrames, line.RoomFrames);
+        Assert.Equal(line.SlotCount - 50, line.RoomFrames);
     }
 
     /// <summary>Memory gone after an insert was let in: frames are lost and said to be, and nothing falls over.</summary>

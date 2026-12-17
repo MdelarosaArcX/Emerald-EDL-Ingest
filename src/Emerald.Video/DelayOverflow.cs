@@ -124,6 +124,15 @@ internal sealed unsafe class DelayOverflow : IDisposable
     public long RoomFrames =>
         Math.Min(Bytes + Math.Max(0, DelayLine.AvailablePhysical() - Reserve), Math.Max(0, LimitLeft + Bytes)) / _stride;
 
+    /// <summary>Frames held compressed just now.</summary>
+    public long HeldFrames => Bytes / _stride;
+
+    /// <summary>
+    /// No memory left to compress another second into, with a second in hand for frames still in
+    /// the encoder. The line writes frames to its file on disk instead until there is again.
+    /// </summary>
+    public bool Full => RoomFrames < HeldFrames + 2L * _chunkFrames;
+
     /// <summary>What the delay's memory limit leaves for this, beyond what it holds already: the limit less the ring and this.</summary>
     private long LimitLeft => DelayLine.MemoryLimit - _line.MemoryBytes - Bytes;
 

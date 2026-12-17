@@ -10,10 +10,11 @@ public sealed record IngestFolder(
     DateTime StartedAt,
     int Clips,
     bool IsLive,
-    bool IsLoose)
+    bool IsLoose,
+    bool IsFavorites = false)
 {
-    public string DisplayName => IsLoose ? "Earlier exports" : Name;
-    public string DateText => IsLoose ? "not in a recording folder" : StartedAt.ToString("ddd d MMM yyyy  HH:mm:ss");
+    public string DisplayName => IsFavorites ? "★ Favorites" : IsLoose ? "Earlier exports" : Name;
+    public string DateText => IsFavorites ? "kept until you delete them" : IsLoose ? "not in a recording folder" : StartedAt.ToString("ddd d MMM yyyy  HH:mm:ss");
     public string ClipsText => Clips == 1 ? "1 clip" : $"{Clips} clips";
 }
 
@@ -27,6 +28,7 @@ public sealed record IngestFolder(
 ///     high\CLIP.mov             what goes to air
 ///     low\CLIP.mp4              what the Ingest list shows and the timeline plays (960x540)
 ///   2026-11-20_09-00-00\ ...
+///   Favorites\                  clips moved here with the star: listed first, never tidied away
 ///   old-export.mov              loose files from before folders: listed as "Earlier exports"
 /// </code>
 ///
@@ -34,6 +36,9 @@ public sealed record IngestFolder(
 /// the high-res beside it (<see cref="MasterFor"/>). A file dropped into a recording folder, or
 /// into its high\, without a low-res copy is what <see cref="Pending"/> finds for the low-res
 /// maker.
+///
+/// A recording folder with nothing ever put in it is removed when its recording ends
+/// (<see cref="RemoveIfEmpty"/>).
 /// </summary>
 public static class IngestLibrary
 {
@@ -129,6 +134,12 @@ public static class IngestLibrary
                 string name = Path.GetFileName(path);
                 if (name.StartsWith('.')) continue;
 
+                if (IsFavoritesName(name))
+                {
+                    folders.Add(new IngestFolder(FavoritesName, path, DateTime.MaxValue, CountClips(path), false, false, IsFavorites: true));
+                    continue;
+                }
+
                 DateTime started = RecordingSequence.FolderStartedAt(name) ?? SafeCreationTime(path);
                 bool live = liveFolder is not null && string.Equals(name, liveFolder, StringComparison.OrdinalIgnoreCase);
 
@@ -143,7 +154,8 @@ public static class IngestLibrary
         catch (UnauthorizedAccessException) { }
 
         return folders
-            .OrderByDescending(f => f.IsLive)
+            .OrderByDescending(f => f.IsFavorites)
+            .ThenByDescending(f => f.IsLive)
             .ThenBy(f => f.IsLoose)
             .ThenByDescending(f => f.StartedAt)
             .ToList();
@@ -269,6 +281,150 @@ public static class IngestLibrary
 
         File.Move(dropped, target);
         return target;
+    }
+
+    // ------------------------------------------------------------------ favourites
+
+    /// <summary>The folder favourite clips are moved into, beside the recording folders. Listed first.</summary>
+    public const string FavoritesName = "Favorites";
+
+    public static bool IsFavoritesName(string name) => name.Equals(FavoritesName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The favourites folder, with high\ and low\, made if it is not there. Null when it cannot be.</summary>
+    public static string? EnsureFavorites(string root) => Ensure(root, FavoritesName);
+
+    /// <summary>True when the low-res file is in the favourites folder already.</summary>
+    public static bool IsFavorite(string root, string lowPath)
+    {
+        string? low = Path.GetDirectoryName(lowPath);
+        string? folder = low is null ? null : Path.GetDirectoryName(low);
+        return folder is not null && SameFolder(folder, FolderFor(root, FavoritesName));
+    }
+
+    /// <summary>
+    /// Moves a clip - its low-res and the high-res beside it - into the favourites folder, and says
+    /// where they now are. A name already taken there gets a number added, so nothing is
+    /// overwritten. The high-res first: if the low-res then cannot follow, the high-res is put back,
+    /// so a clip is never left split between two folders.
+    /// </summary>
+    /// <exception cref="IOException">The files could not be moved: in use, say. Nothing has moved.</exception>
+    public static (string Low, string? High) MoveToFavorites(string root, string lowPath)
+    {
+        string folder = EnsureFavorites(root) ?? throw new IOException($"the favourites folder could not be made in {root}");
+        string? master = MasterFor(lowPath);
+
+        string stem = Path.GetFileNameWithoutExtension(lowPath);
+        string lowExt = Path.GetExtension(lowPath);
+        string highExt = master is null ? "" : Path.GetExtension(master);
+
+        string name = stem;
+        for (int n = 2; File.Exists(Path.Combine(LowOf(folder), name + lowExt)) ||
+                        Directory.EnumerateFiles(HighOf(folder), name + ".*").Any(); n++)
+            name = $"{stem} ({n})";
+
+        string newLow = Path.Combine(LowOf(folder), name + lowExt);
+        string? newHigh = master is null ? null : Path.Combine(HighOf(folder), name + highExt);
+
+        if (master is not null) File.Move(master, newHigh!);
+
+        // The export's notes beside the high-res go with it. Not worth failing the move for.
+        if (master is not null && File.Exists(Path.ChangeExtension(master, ".json")))
+        {
+            try { File.Move(Path.ChangeExtension(master, ".json"), Path.ChangeExtension(newHigh!, ".json")); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        try
+        {
+            File.Move(lowPath, newLow);
+        }
+        catch
+        {
+            if (master is not null)
+            {
+                try
+                {
+                    File.Move(newHigh!, master);
+                    if (File.Exists(Path.ChangeExtension(newHigh!, ".json")))
+                        File.Move(Path.ChangeExtension(newHigh!, ".json"), Path.ChangeExtension(master, ".json"));
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            throw;
+        }
+
+        return (newLow, newHigh);
+    }
+
+    // ------------------------------------------------------------------ tidying
+
+    /// <summary>
+    /// Removes a recording's ingest folder when nothing was ever put in it - no export, no clip,
+    /// nothing dropped: only its empty high\ and low\. Never the favourites, never a folder not
+    /// named like a recording, and never one with a file anywhere inside. True when it went.
+    /// </summary>
+    public static bool RemoveIfEmpty(string root, string recordingFolder)
+    {
+        if (IsFavoritesName(recordingFolder) || RecordingSequence.FolderStartedAt(recordingFolder) is null) return false;
+
+        string folder = FolderFor(root, recordingFolder);
+
+        try
+        {
+            if (!Directory.Exists(folder) || Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any())
+                return false;
+
+            // Deepest first, and each only if empty: a file landing meanwhile stops it there.
+            foreach (string sub in Directory.EnumerateDirectories(folder, "*", SearchOption.AllDirectories)
+                                            .OrderByDescending(d => d.Length))
+                Directory.Delete(sub, recursive: false);
+
+            Directory.Delete(folder, recursive: false);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>How recent a recording's folder the startup sweep leaves alone, empty or not.</summary>
+    public static readonly TimeSpan SweepKeepsRecent = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// <see cref="RemoveIfEmpty"/> for every recording folder but the one recording now, and any of a
+    /// recording started in the last <see cref="SweepKeepsRecent"/>. Returns the names of those removed.
+    ///
+    /// The recent ones are left because a window opened just as a capture starts cannot yet tell it
+    /// is live, and its folder is empty for the first few minutes: the sweep took it. A recording
+    /// that ends with nothing in its folder has it removed then and there (<see cref="RemoveIfEmpty"/>,
+    /// when recording stops); this is only the catch-all for older ones.
+    /// </summary>
+    public static IReadOnlyList<string> RemoveEmptyFolders(string root, string? liveFolder, DateTime? now = null)
+    {
+        var removed = new List<string>();
+        DateTime keepAfter = (now ?? DateTime.Now) - SweepKeepsRecent;
+
+        try
+        {
+            if (!Directory.Exists(root)) return removed;
+
+            foreach (string path in Directory.EnumerateDirectories(root).ToList())
+            {
+                string name = Path.GetFileName(path);
+                if (string.Equals(name, liveFolder, StringComparison.OrdinalIgnoreCase)) continue;
+                if (RecordingSequence.FolderStartedAt(name) is { } started && started > keepAfter) continue;
+
+                if (RemoveIfEmpty(root, name)) removed.Add(name);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        return removed;
     }
 
     /// <summary>True for a media file the Ingest list offers: playable, not hidden or half-written, not an old preview copy.</summary>

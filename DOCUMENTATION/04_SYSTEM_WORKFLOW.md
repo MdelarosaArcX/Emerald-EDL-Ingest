@@ -335,7 +335,7 @@ Overlays stay on the timeline after going off air.
    - ON AIR: the EDL window's entry; else what Live Edit is putting out (a cue's file, or the recording) or the playback deck's delayed recording, with the time of day it was taken.
    - INGEST: written by `IngestControllerService` on every queue or job change (`IngestStage.Of`): recording, booked with the next start, or the last failure. Cleared when the Ingest window closes.
 2. The resource strip redraws once a second from `ResourceSampler`, which samples while the window is open.
-3. The Activity tab reads the chosen day from the database off the UI thread, then, for today, queues `ActivityLog.Line` events and drains them every 25 ms. Filters: area, day, level, search text and correlation ID. Up to 20,000 rows.
+3. The Activity tab reads the chosen day from the database off the UI thread, then, for today, queues `ActivityLog.Line` events and drains them every 25 ms. Filters: area, day, level, search text and correlation ID. Up to 20,000 rows. **Logs** opens the same view on its own (`MonitorWindow(logsOnly: true)`): no plant strip or transmitted tab, no row limit, each message wrapped in full.
 4. The Transmitted tab folds today's lines from the database plus new lines through `TransmissionTally`. Each EDL window message is a group, and so is each Live Edit go-live (`liveair.armed`), whose cue files are queued at `liveair.cue.prepared` and aired at `liveair.cue.playing`.
 5. The remote toggle (`MonitorWindow.xaml.cs:433`) starts a `MonitorServer`. If `monitorApi` is true the server starts when this window loads, not when the app starts, and stops when it closes.
 

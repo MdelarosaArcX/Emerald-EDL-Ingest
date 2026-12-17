@@ -21,14 +21,15 @@ public partial class LiveEditWindow
     /// <summary>How many edits can be undone, and redone. The oldest is forgotten past this.</summary>
     private const int UndoLimit = 50;
 
-    private readonly record struct OverlayState(Overlay Overlay, long StartFrame, double GainDb, IngestPlan? Plan);
+    private readonly record struct OverlayState(Overlay Overlay, long StartFrame, double GainDb, IngestPlan? Plan, int Layer);
 
     private sealed record EditState(
         string What,
         OverlayState[] Overlays,
         IReadOnlyList<AudioEdit> Audio,
         long[] AudioCuts,
-        IReadOnlyList<GraphicItem> Graphics);
+        IReadOnlyList<GraphicItem> Graphics,
+        int IngestLayers);
 
     private readonly List<EditState> _undo = new();
     private readonly List<EditState> _redo = new();
@@ -42,10 +43,11 @@ public partial class LiveEditWindow
 
     private EditState Capture(string what) => new(
         what,
-        _overlays.Select(o => new OverlayState(o, o.StartFrame, o.GainDb, o.Plan)).ToArray(),
+        _overlays.Select(o => new OverlayState(o, o.StartFrame, o.GainDb, o.Plan, o.Layer)).ToArray(),
         _audioEdits,
         _audioCuts.ToArray(),
-        _graphicItems.ToList());
+        _graphicItems.ToList(),
+        _ingestLayers);
 
     /// <summary>
     /// Called by every edit just before it changes anything - after it has passed its checks, so
@@ -136,7 +138,7 @@ public partial class LiveEditWindow
 
         void Consider(Overlay overlay, IngestPlan plan)
         {
-            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), items);
+            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan, overlay.Id), items);
             earliest = earliest is { } e ? Math.Min(e, at) : at;
         }
 
@@ -146,7 +148,7 @@ public partial class LiveEditWindow
 
             Overlay? now = _overlays.FirstOrDefault(o => ReferenceEquals(o, state.Overlay));
 
-            if (now is null || !Equals(now.Plan, state.Plan) || !now.GainDb.Equals(state.GainDb))
+            if (now is null || !Equals(now.Plan, state.Plan) || !now.GainDb.Equals(state.GainDb) || now.Layer != state.Layer)
             {
                 // A deleted scene that only changed length changes air from its nearer end, not
                 // from its start - which may already have been conformed.
@@ -192,10 +194,13 @@ public partial class LiveEditWindow
             s.Overlay.StartFrame = s.StartFrame;
             s.Overlay.GainDb = s.GainDb;
             s.Overlay.Plan = s.Plan;
+            s.Overlay.Layer = s.Layer;
             _overlays.Add(s.Overlay);
         }
 
         _audioEdits = state.Audio;
+        _ingestLayers = Math.Max(1, state.IngestLayers);
+        ShowIngestLanes();
         _graphicItems = state.Graphics.ToList();
         if (SelectedGraphic is null) _selectedGraphicId = null;
         ShowGraphicProps();

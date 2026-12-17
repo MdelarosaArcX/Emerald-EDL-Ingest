@@ -24,12 +24,15 @@ public partial class LiveEditWindow
 
     private void HookScrub()
     {
-        foreach (Canvas canvas in new[] { RulerCanvas, TrackCanvas, IngestCanvas, IngestAudioCanvas, AudioCanvas })
+        foreach (Canvas canvas in new[] { RulerCanvas, TrackCanvas, IngestCanvas, AudioCanvas })
         {
             canvas.MouseMove += Scrub_Move;
             canvas.MouseLeftButtonUp += Scrub_Up;
             canvas.LostMouseCapture += Scrub_LostCapture;
         }
+
+        // The ingest lane also drags its items; see LiveEditWindow.IngestDrag.cs.
+        IngestCanvas.MouseMove += Ingest_Move;
     }
 
     /// <summary>

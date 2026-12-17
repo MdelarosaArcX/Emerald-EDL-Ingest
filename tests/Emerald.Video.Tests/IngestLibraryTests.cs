@@ -124,4 +124,87 @@ public sealed class IngestLibraryTests : IDisposable
         Assert.NotNull(Core.RecordingSequence.FolderStartedAt(Path.GetFileName(resolved)));
         Assert.True(Directory.Exists(Path.Combine(resolved, "high")));
     }
+
+    [Fact]
+    public void The_favourites_are_listed_first_above_the_recording_on_air()
+    {
+        IngestLibrary.Ensure(_root, "2026-11-21_14-05-00");
+        IngestLibrary.EnsureFavorites(_root);
+        Touch("Favorites", "low", "kept.mp4");
+
+        IReadOnlyList<IngestFolder> folders = IngestLibrary.Folders(_root, liveFolder: "2026-11-21_14-05-00");
+
+        Assert.True(folders[0].IsFavorites);
+        Assert.Equal("★ Favorites", folders[0].DisplayName);
+        Assert.Equal(1, folders[0].Clips);
+        Assert.True(folders[1].IsLive);
+    }
+
+    [Fact]
+    public void A_favourite_moves_with_its_high_res_and_notes_and_never_overwrites()
+    {
+        Touch("Favorites", "low", "CLIP.mp4");
+        string high = Touch("2026-11-21_14-05-00", "high", "CLIP.mov");
+        Touch("2026-11-21_14-05-00", "high", "CLIP.json");
+        string low = Touch("2026-11-21_14-05-00", "low", "CLIP.mp4");
+
+        (string newLow, string? newHigh) = IngestLibrary.MoveToFavorites(_root, low);
+
+        Assert.Equal(Path.Combine(_root, "Favorites", "low", "CLIP (2).mp4"), newLow);
+        Assert.Equal(Path.Combine(_root, "Favorites", "high", "CLIP (2).mov"), newHigh);
+        Assert.True(File.Exists(newLow) && File.Exists(newHigh));
+        Assert.True(File.Exists(Path.Combine(_root, "Favorites", "high", "CLIP (2).json")));
+        Assert.False(File.Exists(low) || File.Exists(high));
+        Assert.True(IngestLibrary.IsFavorite(_root, newLow));
+        Assert.Equal(newHigh, IngestLibrary.MasterFor(newLow));
+    }
+
+    [Fact]
+    public void A_clip_in_use_is_not_moved_and_nothing_is_left_split()
+    {
+        string high = Touch("2026-11-21_14-05-00", "high", "CLIP.mov");
+        string low = Touch("2026-11-21_14-05-00", "low", "CLIP.mp4");
+
+        using (new FileStream(low, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.ThrowsAny<IOException>(() => IngestLibrary.MoveToFavorites(_root, low));
+
+        Assert.True(File.Exists(high) && File.Exists(low));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_root, "Favorites"), "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void An_ingest_folder_left_empty_is_removed_and_one_with_anything_in_it_is_not()
+    {
+        IngestLibrary.Ensure(_root, "2026-11-19_09-00-00");
+        IngestLibrary.Ensure(_root, "2026-11-20_09-00-00");
+        Touch("2026-11-20_09-00-00", "high", "export.mov");
+        IngestLibrary.Ensure(_root, "2026-11-21_14-05-00");
+        IngestLibrary.EnsureFavorites(_root);
+        Directory.CreateDirectory(Path.Combine(_root, "my things"));
+
+        IReadOnlyList<string> removed = IngestLibrary.RemoveEmptyFolders(_root, liveFolder: "2026-11-21_14-05-00");
+
+        Assert.Equal(new[] { "2026-11-19_09-00-00" }, removed);
+        Assert.False(Directory.Exists(Path.Combine(_root, "2026-11-19_09-00-00")));
+        Assert.True(Directory.Exists(Path.Combine(_root, "2026-11-20_09-00-00")));
+        Assert.True(Directory.Exists(Path.Combine(_root, "2026-11-21_14-05-00")));
+        Assert.True(Directory.Exists(Path.Combine(_root, "Favorites")));
+        Assert.True(Directory.Exists(Path.Combine(_root, "my things")));
+
+        Assert.True(IngestLibrary.RemoveIfEmpty(_root, "2026-11-21_14-05-00"));
+    }
+
+    [Fact]
+    public void The_sweep_leaves_a_recording_that_has_just_started_even_when_nobody_knows_it_is_live()
+    {
+        // Live Edit opened two seconds after the capture started: not yet marked live, folder empty.
+        IngestLibrary.Ensure(_root, "2026-12-16_15-13-54");
+        IngestLibrary.Ensure(_root, "2026-12-14_18-28-46");
+
+        IReadOnlyList<string> removed = IngestLibrary.RemoveEmptyFolders(_root, liveFolder: null,
+                                                                         now: new DateTime(2026, 12, 16, 15, 13, 56));
+
+        Assert.Equal(new[] { "2026-12-14_18-28-46" }, removed);
+        Assert.True(Directory.Exists(Path.Combine(_root, "2026-12-16_15-13-54")));
+    }
 }

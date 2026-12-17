@@ -61,6 +61,19 @@ public partial class MonitorWindow : Window
     /// </summary>
     private const int MaxRows = 20_000;
 
+    /// <summary>
+    /// The logs window: only the record - no plant strip, no transmitted view - every line of the
+    /// day with no cap, each message wrapped in full rather than cut off at the column's edge.
+    /// </summary>
+    private readonly bool _logsOnly;
+
+    private int RowsKept => _logsOnly ? int.MaxValue : MaxRows;
+
+    /// <summary>The logs window rather than the monitor.</summary>
+    public bool IsLogsOnly => _logsOnly;
+
+    private string Heading => _logsOnly ? "LOGS" : "ACTIVITY";
+
     private readonly AppSettings _settings;
     private readonly ObservableCollection<MonitorRow> _rows = new();
 
@@ -102,11 +115,29 @@ public partial class MonitorWindow : Window
     private string _search = "";
     private string _id = "";
 
-    public MonitorWindow(AppSettings? settings = null)
+    public MonitorWindow(AppSettings? settings = null, bool logsOnly = false)
     {
         _settings = settings ?? AppSettings.Load();
+        _logsOnly = logsOnly;
 
         InitializeComponent();
+
+        if (logsOnly)
+        {
+            Title = "Logs";
+            Width = 1500;
+            MinHeight = 420;
+            MinWidth = 900;
+
+            PlantCard.Visibility = Visibility.Collapsed;
+            ActivityTab.Visibility = Visibility.Collapsed;
+            TransmittedTab.Visibility = Visibility.Collapsed;
+            RemoteToggle.Visibility = Visibility.Collapsed;
+            LogsWindowButton.Visibility = Visibility.Collapsed;
+
+            MessageColumn.CellTemplate = (DataTemplate)FindResource("WrappedMessage");
+            MessageColumn.Width = 860;
+        }
 
         LogList.ItemsSource = _rows;
 
@@ -135,7 +166,7 @@ public partial class MonitorWindow : Window
         LevelCombo.ItemsSource = Enum.GetValues<LogLevel>();
         LevelCombo.SelectedIndex = 0;
 
-        _drain.Tick += (_, _) => DrainAndDraw();
+        _drain.Tick += (_, _) => { if (_logsOnly) Drain(); else DrainAndDraw(); };
         _strip.Tick += (_, _) => DrawStrip();
         _resources.Tick += (_, _) => DrawResources();
 
@@ -150,6 +181,17 @@ public partial class MonitorWindow : Window
         FolderText.Text = ActivityLog.Shared.Database is { } db
             ? $"database {db.Path}"
             : "not being written to disk";
+
+        // The logs window is the record alone: live lines and the day from the database, and
+        // none of the plant's own readings.
+        if (_logsOnly)
+        {
+            ActivityLog.Shared.Line += OnLine;
+            Rebuild();
+            Drain();
+            _drain.Start();
+            return;
+        }
 
         // The whole of today from the database, then live. Opening this half an hour into a
         // session must not show a blank page, and opening it at four must not claim nothing
@@ -228,9 +270,9 @@ public partial class MonitorWindow : Window
 
         if (!added) return;
 
-        while (_rows.Count > MaxRows) _rows.RemoveAt(0);
+        while (_rows.Count > RowsKept) _rows.RemoveAt(0);
 
-        CountText.Text = $"ACTIVITY  ({_rows.Count} line{(_rows.Count == 1 ? "" : "s")} shown)";
+        CountText.Text = $"{Heading}  ({_rows.Count} line{(_rows.Count == 1 ? "" : "s")} shown)";
 
         if (_following && _rows.Count > 0) LogList.ScrollIntoView(_rows[^1]);
     }
@@ -450,7 +492,7 @@ public partial class MonitorWindow : Window
 
         if (stale)
         {
-            CountText.Text = "ACTIVITY  (reading ...)";
+            CountText.Text = $"{Heading}  (reading ...)";
 
             long through = ActivityLog.Shared.LastSeq;
             LogLine[] lines;
@@ -492,17 +534,38 @@ public partial class MonitorWindow : Window
             all = _cache.Concat(extra).OrderBy(l => l.At).ThenBy(l => l.Seq);
         }
 
-        var shown = all.Where(Matches).TakeLast(MaxRows).Select(ToRow).ToList();
+        var shown = all.Where(Matches).TakeLast(RowsKept).Select(ToRow).ToList();
 
         _rows.Clear();
         foreach (MonitorRow row in shown) _rows.Add(row);
 
         if (live) _shownThrough = newest;
 
-        CountText.Text = $"ACTIVITY  ({_rows.Count} line{(_rows.Count == 1 ? "" : "s")} shown" +
+        CountText.Text = $"{Heading}  ({_rows.Count} line{(_rows.Count == 1 ? "" : "s")} shown" +
                          (live ? ")" : $", {day:ddd d MMM})");
 
         if (_following && _rows.Count > 0) LogList.ScrollIntoView(_rows[^1]);
+    }
+
+    /// <summary>
+    /// Opens the logs window - one at a time; asked for again, the one already open comes to the
+    /// front. It is not owned by this one, so it stays open when the monitor is closed.
+    /// </summary>
+    private void LogsWindow_Click(object sender, RoutedEventArgs e)
+    {
+        MonitorWindow? open = Application.Current.Windows.OfType<MonitorWindow>().FirstOrDefault(w => w._logsOnly);
+
+        if (open is null)
+        {
+            open = new MonitorWindow(_settings, logsOnly: true);
+            open.Show();
+        }
+        else if (open.WindowState == WindowState.Minimized)
+        {
+            open.WindowState = WindowState.Normal;
+        }
+
+        open.Activate();
     }
 
     private void ClearFilters_Click(object sender, RoutedEventArgs e)

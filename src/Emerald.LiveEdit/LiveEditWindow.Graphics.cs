@@ -73,6 +73,20 @@ public partial class LiveEditWindow
         public BitmapSource? Thumbnail { get; init; }
         public int Width { get; init; }
         public int Height { get; init; }
+
+        /// <summary>Its kind and size as read from the file, before anything about its template is added.</summary>
+        public string BaseDetail { get; init; } = "";
+
+        public GraphicFile WithDetail(string detail) => new()
+        {
+            Path = Path,
+            Name = Name,
+            Detail = detail,
+            BaseDetail = BaseDetail,
+            Thumbnail = Thumbnail,
+            Width = Width,
+            Height = Height,
+        };
     }
 
     private readonly ObservableCollection<GraphicFile> _graphicFiles = new();
@@ -116,16 +130,31 @@ public partial class LiveEditWindow
             {
                 if (!t.IsCompletedSuccessfully) return;
 
+                string? picked = PickedPicture?.Path;
+                int hidden = 0;
+
                 _graphicFiles.Clear();
                 foreach (GraphicFile file in t.Result)
                 {
-                    _graphicFiles.Add(file);
                     lock (_graphicInfo) _graphicInfo[file.Path] = file;
+
+                    if (!ListsPicture(file.Path))
+                    {
+                        hidden++;
+                        continue;
+                    }
+
+                    _graphicFiles.Add(file.WithDetail(DetailWithPreset(file, file.BaseDetail)));
                 }
 
-                GraphicsHint.Text = (_graphicFiles.Count == 0
+                GraphicsList.SelectedItem = _graphicFiles.FirstOrDefault(f => string.Equals(f.Path, picked, StringComparison.OrdinalIgnoreCase));
+                ShowLibraryEditor();
+                ShowMonitorPicture();
+
+                GraphicsHint.Text = (_graphicFiles.Count == 0 && hidden == 0
                     ? "No pictures yet. Import PNG or GIF pictures, then drag one onto the big screen."
-                    : $"{_graphicFiles.Count} picture(s). Drag one onto the big screen to put it on the timeline at the playhead.") +
+                    : $"{_graphicFiles.Count} picture(s){(hidden > 0 ? $", {hidden} hidden" : "")}. " +
+                      "Drag one onto the big screen to put it on the timeline at the playhead. Select one to set the size it goes on at.") +
                     " Add text puts words on at the playhead.";
             }));
     }
@@ -163,6 +192,7 @@ public partial class LiveEditWindow
                 Path = path,
                 Name = Path.GetFileName(path),
                 Detail = $"{kind}  {w} x {h}" + (frames > 1 ? $"  -  {frames} frames, animated" : ""),
+                BaseDetail = $"{kind}  {w} x {h}" + (frames > 1 ? $"  -  {frames} frames, animated" : ""),
                 Thumbnail = thumb,
                 Width = w,
                 Height = h,
@@ -188,7 +218,13 @@ public partial class LiveEditWindow
             };
 
             _graphicsWatcher = new FileSystemWatcher(folder) { IncludeSubdirectories = false };
-            FileSystemEventHandler changed = (_, _) => Dispatcher.BeginInvoke(() => { _graphicsSettle.Stop(); _graphicsSettle.Start(); });
+            // Not for the templates file: it is written as a template is changed, and reading the folder
+            // again then would rebuild the list under the value being dragged.
+            FileSystemEventHandler changed = (_, a) =>
+            {
+                if (string.Equals(a.Name, PresetFileName, StringComparison.OrdinalIgnoreCase)) return;
+                Dispatcher.BeginInvoke(() => { _graphicsSettle.Stop(); _graphicsSettle.Start(); });
+            };
             _graphicsWatcher.Created += changed;
             _graphicsWatcher.Deleted += changed;
             _graphicsWatcher.Changed += changed;
@@ -415,11 +451,24 @@ public partial class LiveEditWindow
         if (frames <= 0) return null;
 
         Point c = centre ?? new Point(960, 540);
+        int x = (int)Math.Round(c.X - w / 2.0), y = (int)Math.Round(c.Y - h / 2.0);
+        double opacity = 1;
+        long fadeIn = 0, fadeOut = 0;
+
+        // A picture goes on as its template says, or at its own size made to fit the screen.
+        if (text is null)
+        {
+            GraphicPreset preset = PresetOf(path);
+            (x, y, w, h) = PlaceFor(path, w, h, centre, preset);
+            opacity = Math.Clamp(preset.Opacity, 0, 1);
+            fadeIn = Math.Min(frames, (long)Math.Round(preset.FadeInSeconds * _rate));
+            fadeOut = Math.Min(frames - fadeIn, (long)Math.Round(preset.FadeOutSeconds * _rate));
+        }
 
         var item = new GraphicItem(
             Guid.NewGuid().ToString("N"), path, start, frames,
-            (int)Math.Round(c.X - w / 2.0), (int)Math.Round(c.Y - h / 2.0), w, h,
-            Layer: FreeLayer(start, start + frames, null), Text: text);
+            x, y, w, h, fadeIn, fadeOut,
+            Layer: FreeLayer(start, start + frames, null), Text: text, Opacity: opacity);
 
         Remember($"placing {item.Name}");
 
@@ -427,7 +476,8 @@ public partial class LiveEditWindow
         SelectGraphic(item.Id);
 
         ActivityLog.Shared.Info(LogSource.LiveEdit,
-            $"GRAPHIC  {item.Name} placed at {Stamp(start)} for {GraphicSeconds} s, {w}x{h} at {item.X},{item.Y}, lane {item.Layer + 1}.",
+            $"GRAPHIC  {item.Name} placed at {Stamp(start)} for {GraphicSeconds} s, {w}x{h} at {item.X},{item.Y}, lane {item.Layer + 1}" +
+            (opacity < 1 ? $", {Math.Round(opacity * 100)}%." : "."),
             @event: "graphics.placed", correlation: item.Id, file: FileOf(item));
 
         PushCues("graphic placed");
@@ -891,6 +941,7 @@ public partial class LiveEditWindow
 
         // An XML item: when it shows is its own; where and how are the XML tab's.
         GraphicPlaceProps.Visibility = g.Xml ? Visibility.Collapsed : Visibility.Visible;
+        GraphicSavePresetButton.Visibility = g is { Xml: false, Text: null } ? Visibility.Visible : Visibility.Collapsed;
 
         if (g.Xml)
         {
@@ -906,10 +957,11 @@ public partial class LiveEditWindow
 
         SetBox(GraphicFadeIn, g.FadeInFrames / (double)_rate);
         SetBox(GraphicFadeOut, g.FadeOutFrames / (double)_rate);
+        SetBox(GraphicOpacity, Math.Round(g.Opacity * 100));
 
         bool aired = !Editable(g.StartFrame);
 
-        GraphicX.IsEnabled = GraphicY.IsEnabled = GraphicW.IsEnabled = GraphicH.IsEnabled = GraphicFadeIn.IsEnabled = !aired;
+        GraphicX.IsEnabled = GraphicY.IsEnabled = GraphicW.IsEnabled = GraphicH.IsEnabled = GraphicFadeIn.IsEnabled = GraphicOpacity.IsEnabled = !aired;
         GraphicFadeOut.IsEnabled = Editable(g.EndFrame - g.FadeOutFrames);
 
         GraphicTiming.Text =
@@ -956,6 +1008,7 @@ public partial class LiveEditWindow
         Height = g.Xml ? g.Height : Math.Max(1, (int)Math.Round(GraphicH.Value)),
         FadeInFrames = (long)Math.Round(GraphicFadeIn.Value * _rate),
         FadeOutFrames = (long)Math.Round(GraphicFadeOut.Value * _rate),
+        Opacity = Math.Clamp(GraphicOpacity.Value / 100.0, 0, 1),
     };
 
     private void GraphicProp_Changed(object sender, RoutedEventArgs e)
@@ -1333,7 +1386,7 @@ public partial class LiveEditWindow
             .Select(g =>
             {
                 long frame = at - g.StartFrame;
-                double opacity = Graphics.Opacity(frame, g.Frames, g.FadeInFrames, g.FadeOutFrames);
+                double opacity = Graphics.Opacity(frame, g.Frames, g.FadeInFrames, g.FadeOutFrames) * Math.Clamp(g.Opacity, 0, 1);
 
                 // The XML text as it was when the picture here was recorded, where the XML tab puts it.
                 if (g.Xml)
@@ -1593,10 +1646,14 @@ public partial class LiveEditWindow
 
         List<IngestItem> items = IngestItems();
 
-        // The pictures that replace the recording on the ruler: every item with video.
-        var covering = _overlays
-            .Where(o => o.HasVideo && o.Plan is { Mode: not (IngestMode.Blank or IngestMode.Cut) })
-            .Select(o => (Overlay: o, Plan: o.Plan!.Value, At: IngestTimeline.RulerStart(new IngestItem(o.Path, o.Plan!.Value), items)))
+        // The pictures that replace the recording on the ruler: every piece with video that air is
+        // sent - the layers flattened, so a graphic is pinned to the cue that actually plays under it.
+        List<AirPiece> air = AirPieces().ToList();
+        List<IngestItem> played = air.Select(p => p.Item).ToList();
+
+        var covering = air
+            .Where(p => p.Item.Plan is { HasVideo: true, Mode: not (IngestMode.Blank or IngestMode.Cut) } && SourceOf(p) is not null)
+            .Select(p => (Id: p.Item.Id ?? SourceOf(p)!.Id, Plan: p.Item.Plan, At: IngestTimeline.RulerStart(p.Item, played)))
             .OrderBy(c => c.At)
             .ToList();
 
@@ -1618,7 +1675,7 @@ public partial class LiveEditWindow
 
                 spans.Add(new GraphicSpan(g.Id, path, g.Layer, cue, from, last + Math.Max(1, (long)Math.Ceiling(step)), step,
                     offset, ToRecording(g.Frames), ToRecording(g.FadeInFrames), ToRecording(g.FadeOutFrames),
-                    g.X, g.Y, g.Width, g.Height, Live: g.Xml));
+                    g.X, g.Y, g.Width, g.Height, Live: g.Xml, Opacity: g.Opacity));
                 open = false;
             }
 
@@ -1630,9 +1687,9 @@ public partial class LiveEditWindow
 
                 var over = covering.FirstOrDefault(c => r >= c.At && r < c.At + c.Plan.Frames);
 
-                if (over.Overlay is not null)
+                if (over.Id is not null)
                 {
-                    here = over.Overlay.Id;
+                    here = over.Id;
                     value = ToRecording((long)Math.Round((r - over.At) * over.Plan.Speed));
                     hereStep = over.Plan.Speed * rate;
                 }

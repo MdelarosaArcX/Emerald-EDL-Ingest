@@ -88,6 +88,18 @@ public enum IngestTracks
 /// lay over the recording, and the item's length for an insert.
 /// </param>
 /// <param name="Tracks">Which of the item's tracks go to air: picture and sound, or one of them.</param>
+/// <param name="SourceOffset">
+/// How far into its own file the item starts, in frames of the file at the timeline's rate. 0 for a
+/// file played from its top; more for the rest of an item another was dropped on top of.
+/// </param>
+/// <param name="IntoInserts">
+/// For an item on a layer above V1 laid over inserted media rather than the recording: how far,
+/// in ruler frames, into the inserts at <paramref name="StartFrame"/> it starts. An inserted item
+/// has no frames of the recording of its own - every frame of it is at the one point of the
+/// recording it went in at - so the recording's frame alone cannot say where on it something
+/// starts. Null for everything else: it starts on the recording's own frame StartFrame, after
+/// whatever is inserted there.
+/// </param>
 public readonly record struct IngestPlan(
     IngestMode Mode,
     long StartFrame,
@@ -95,7 +107,9 @@ public readonly record struct IngestPlan(
     long Covers,
     double Speed,
     long ShiftsAfterBy,
-    IngestTracks Tracks = IngestTracks.Both)
+    IngestTracks Tracks = IngestTracks.Both,
+    long SourceOffset = 0,
+    long? IntoInserts = null)
 {
     public long EndFrame => StartFrame + Frames;
 
@@ -240,6 +254,103 @@ public static class IngestPlacement
         plan = new IngestPlan(IngestMode.Blank, from, to - from, to - from, 1, 0);
         return true;
     }
+
+    /// <summary>
+    /// A placement moved to <paramref name="start"/> and made <paramref name="frames"/> long, by
+    /// dragging it on the timeline.
+    ///
+    /// The same length is a move: everything about it but where it starts is kept. A new length
+    /// plays the same media in it - the frames of the file it was using, no more and no fewer - so
+    /// the speed is whatever makes them fit: longer is slowed down, shorter sped up. That is a fit
+    /// to fill, and anything laid over the recording becomes one. An insert stays an insert,
+    /// lengthening the delay by its new length.
+    /// </summary>
+    public static IngestPlan Retimed(IngestPlan plan, long start, long frames)
+    {
+        start = Math.Max(0, start);
+
+        if (frames == plan.Frames || plan.HasNoMedia || frames <= 0) return plan with { StartFrame = start };
+
+        double used = plan.Frames * plan.Speed;
+        double speed = used / frames;
+
+        return plan.Mode == IngestMode.Insert
+            ? plan with { StartFrame = start, Frames = frames, Covers = frames, Speed = speed, ShiftsAfterBy = frames }
+            : plan with { Mode = IngestMode.FitToFill, StartFrame = start, Frames = frames, Covers = frames, Speed = speed, ShiftsAfterBy = 0 };
+    }
+
+    /// <summary>
+    /// An item dropped on top of one already on the timeline, <paramref name="into"/> ruler frames
+    /// into it: the plans that take the old one's place, in the order they play. The old item up
+    /// to the drop, the new one, and the rest of the old one after it - started that far into its
+    /// file. Laid over (overlay, fit to fill, replace), the new one hides that much of the old one
+    /// and the whole still runs as long as it did; inserted, it hides nothing and pushes the rest
+    /// along by its length.
+    ///
+    /// Over an insert there are no recording frames to cover, so the new item is an insert for as
+    /// far as the old one ran, and laid over the recording after that: the timeline keeps the
+    /// length it had, and what runs past the old item's end covers the recording as it would have.
+    /// </summary>
+    /// <returns>Each plan, and whether it is the dropped item's (else the old one's).</returns>
+    public static IReadOnlyList<(IngestPlan Plan, bool Dropped)> LayOver(IngestPlan under, long into, IngestPlan dropped)
+    {
+        var plans = new List<(IngestPlan Plan, bool Dropped)>();
+
+        into = Math.Clamp(into, 0, Math.Max(0, under.Frames - 1));
+
+        bool underCovers = under.Mode != IngestMode.Insert;
+        long hidden = dropped.Mode == IngestMode.Insert ? 0 : Math.Min(dropped.Frames, under.Frames - into);
+        long start = underCovers ? under.StartFrame + into : under.StartFrame;
+
+        if (into > 0) plans.Add((Piece(under, 0, into), false));
+
+        if (dropped.Mode == IngestMode.Insert || underCovers)
+        {
+            plans.Add((dropped with { StartFrame = start }, true));
+        }
+        else
+        {
+            long first = Math.Min(dropped.Frames, under.Frames - into);
+
+            plans.Add((dropped with
+            {
+                Mode = IngestMode.Insert, StartFrame = start, Frames = first, Covers = first, ShiftsAfterBy = first,
+            }, true));
+
+            if (dropped.Frames > first)
+                plans.Add((dropped with
+                {
+                    Mode = dropped.Stretched ? IngestMode.FitToFill : IngestMode.Overlay,
+                    StartFrame = start,
+                    Frames = dropped.Frames - first,
+                    Covers = dropped.Frames - first,
+                    ShiftsAfterBy = 0,
+                    SourceOffset = dropped.SourceOffset + (long)Math.Round(first * dropped.Speed),
+                }, true));
+        }
+
+        long rest = under.Frames - into - hidden;
+        if (rest > 0) plans.Add((Piece(under, into + hidden, rest), false));
+
+        return plans;
+    }
+
+    /// <summary>
+    /// Part of a placement: <paramref name="frames"/> of it from <paramref name="from"/> frames in, started that
+    /// far into its file. A replace becomes what it is once cut - an overlay, or a fit to fill when stretched.
+    /// </summary>
+    public static IngestPlan Piece(IngestPlan of, long from, long frames) => of with
+        {
+            Mode = of.Mode == IngestMode.Replace ? (of.Stretched ? IngestMode.FitToFill : IngestMode.Overlay) : of.Mode,
+            // Over inserted media every frame is at the one point of the recording: a later part of
+            // it is further into the inserts there, not later in the recording.
+            StartFrame = of.Mode == IngestMode.Insert || of.IntoInserts is not null ? of.StartFrame : of.StartFrame + from,
+            IntoInserts = of.IntoInserts is { } into ? into + from : null,
+            Frames = frames,
+            Covers = frames,
+            ShiftsAfterBy = of.Mode == IngestMode.Insert ? frames : 0,
+            SourceOffset = of.SourceOffset + (long)Math.Round(from * of.Speed),
+        };
 
     /// <summary>
     /// What a plan does, in a sentence, for the timeline block and the log.

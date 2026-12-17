@@ -146,11 +146,18 @@ public static class RangeExport
     /// Told what is happening and how far through the whole job it is, on the calling thread, a
     /// few times a second - from ffmpeg's own progress, so the bar is a real fraction.
     /// </param>
+    /// <param name="runStarts">
+    /// Where in <paramref name="parts"/> the recording jumps - a deleted scene or an inserted item
+    /// inside the marked range - so the parts from there are not the ones before carried on. Each
+    /// run is cut on its own, exactly, and the runs joined. Null or empty when the parts run on
+    /// from one another, which is the usual case.
+    /// </param>
     public static ExportResult Write(string ffmpegPath, string folder, string name,
                                      string metadata, IReadOnlyList<RangePart> parts,
                                      int frameRate, string extension,
                                      Action<ExportProgress>? progress = null,
-                                     CancellationToken cancel = default)
+                                     CancellationToken cancel = default,
+                                     IReadOnlyList<int>? runStarts = null)
     {
         if (parts.Count == 0) return new ExportResult(false, "", "The range covers no media.");
         if (name.Length == 0) return new ExportResult(false, "", "The export has no name.");
@@ -165,52 +172,52 @@ public static class RangeExport
 
             progress?.Invoke(new ExportProgress($"cutting {parts.Count} segment(s)", 0));
 
-            // A concat list rather than one -i per part: the parts are the same codec from the
-            // same encoder, so they join without being decoded.
-            string list = Path.Combine(high, $".{name}.concat.txt");
+            // The runs the parts fall into: one, unless the range jumps in the recording.
+            List<IReadOnlyList<RangePart>> runs = Runs(parts, runStarts);
+            double total = parts.Sum(p => p.Frames) / (double)frameRate;
+            FfmpegOutcome cutting;
 
-            var text = new StringBuilder();
-            foreach (RangePart part in parts)
-                text.AppendLine($"file '{part.Path.Replace("'", "'\\''")}'");
-
-            File.WriteAllText(list, text.ToString(), new UTF8Encoding(false));
-
-            // Where the wanted range sits inside the joined parts: the first part's offset, for
-            // however long the whole range runs.
-            double from = parts[0].FromFrame / (double)frameRate;
-            double length = parts.Sum(p => p.Frames) / (double)frameRate;
-
-            // -ss goes AFTER -i, which is not the usual advice and is measured.
-            //
-            // Before -i, the concat demuxer does not seek: it hands back the whole of the first
-            // file, and because -t is then counted against timestamps that already start at the
-            // offset, nothing is trimmed from either end. A 20-second range asked for that way
-            // came out as 130 seconds - the offset plus the length - on this plant's own
-            // segments. After -i, the same range comes out at 500 frames, 20.005s, and decodes
-            // end to end without a complaint. The cost is the usual one for a stream copy: the
-            // picture starts at the first keyframe at or after the mark.
-            string[] cut =
+            if (runs.Count == 1)
             {
-                "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-f", "concat", "-safe", "0",
-                "-i", list,
-                "-ss", Seconds(from),
-                "-t", Seconds(length),
-                "-c", "copy",
-                // The timestamps come off the middle of a recording. Without this the
-                // export can open on a negative or multi-hour offset and players report
-                // the wrong duration. A generic muxer option, so it is safe whatever
-                // container the master happens to be in.
-                "-avoid_negative_ts", "make_zero",
-                output,
-            };
+                cutting = CutRun(ffmpegPath, high, $".{name}", parts, frameRate, output,
+                                 f => progress?.Invoke(new ExportProgress("cutting the high-res", f * CutShare)), cancel);
+            }
+            else
+            {
+                // Each run cut exactly, as a single one is, then the cuts joined end to end: they
+                // start at frame 0 and end on their last frame, so the join needs no trimming.
+                var pieces = new List<string>();
+                double done = 0;
+                cutting = new FfmpegOutcome(true, false, "");
 
-            // Called off - its window closed, or the operator pressed Cancel: the cut is stopped
-            // rather than left to run on, and what it had written is not left as an export.
-            FfmpegOutcome cutting = FfmpegRun.Run(ffmpegPath, cut, length,
-                f => progress?.Invoke(new ExportProgress("cutting the high-res", f * CutShare)), cancel);
+                try
+                {
+                    for (int r = 0; r < runs.Count && cutting.Ok; r++)
+                    {
+                        string piece = Path.Combine(high, $".{name}.run{r}.{extension}");
+                        pieces.Add(piece);
 
-            try { File.Delete(list); } catch (IOException) { }
+                        double runSeconds = runs[r].Sum(p => p.Frames) / (double)frameRate;
+                        double before = done;
+
+                        cutting = CutRun(ffmpegPath, high, $".{name}.run{r}", runs[r], frameRate, piece,
+                            f => progress?.Invoke(new ExportProgress($"cutting the high-res, part {r + 1} of {runs.Count}",
+                                                                     (before + f * runSeconds) / Math.Max(0.001, total) * CutShare * 0.9)),
+                            cancel);
+
+                        done += runSeconds;
+                    }
+
+                    if (cutting.Ok)
+                        cutting = Join(ffmpegPath, high, $".{name}.join", pieces, output, total,
+                            f => progress?.Invoke(new ExportProgress("joining the parts", CutShare * (0.9 + f * 0.1))), cancel);
+                }
+                finally
+                {
+                    foreach (string piece in pieces)
+                        try { File.Delete(piece); } catch (IOException) { }
+                }
+            }
 
             if (cutting.Cancelled)
             {
@@ -260,6 +267,118 @@ public static class RangeExport
         {
             return new ExportResult(false, "", ex.Message);
         }
+    }
+
+    /// <summary>The parts split where a run starts; parts in order, each run at least one part.</summary>
+    internal static List<IReadOnlyList<RangePart>> Runs(IReadOnlyList<RangePart> parts, IReadOnlyList<int>? runStarts)
+    {
+        List<int> starts = (runStarts ?? [])
+            .Where(i => i > 0 && i < parts.Count)
+            .Distinct()
+            .Order()
+            .Prepend(0)
+            .ToList();
+
+        var runs = new List<IReadOnlyList<RangePart>>();
+
+        for (int r = 0; r < starts.Count; r++)
+        {
+            int end = r + 1 < starts.Count ? starts[r + 1] : parts.Count;
+            runs.Add(parts.Skip(starts[r]).Take(end - starts[r]).ToList());
+        }
+
+        return runs;
+    }
+
+    /// <summary>
+    /// One run of parts - each carrying on from the one before - cut into <paramref name="output"/>:
+    /// the first part's offset, for however long the run is.
+    /// </summary>
+    internal static FfmpegOutcome CutRun(string ffmpegPath, string high, string stem, IReadOnlyList<RangePart> parts,
+                                        int frameRate, string output, Action<double> progress, CancellationToken cancel, bool allTracks = false)
+    {
+        // A concat list rather than one -i per part: the parts are the same codec from the
+        // same encoder, so they join without being decoded.
+        string list = WriteList(high, stem, parts.Select(p => p.Path));
+
+        double from = parts[0].FromFrame / (double)frameRate;
+        double length = parts.Sum(p => p.Frames) / (double)frameRate;
+
+        // -ss goes AFTER -i, which is not the usual advice and is measured.
+        //
+        // Before -i, the concat demuxer does not seek: it hands back the whole of the first
+        // file, and because -t is then counted against timestamps that already start at the
+        // offset, nothing is trimmed from either end. A 20-second range asked for that way
+        // came out as 130 seconds - the offset plus the length - on this plant's own
+        // segments. After -i, the same range comes out at 500 frames, 20.005s, and decodes
+        // end to end without a complaint. The cost is the usual one for a stream copy: the
+        // picture starts at the first keyframe at or after the mark.
+        string[] cut =
+        [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-f", "concat", "-safe", "0",
+            "-i", list,
+            "-ss", Seconds(from),
+            "-t", Seconds(length),
+            // Every sound track, when asked: left to itself ffmpeg keeps only one.
+            .. (allTracks ? new[] { "-map", "0:v:0", "-map", "0:a?" } : []),
+            "-c", "copy",
+            // The timestamps come off the middle of a recording. Without this the
+            // export can open on a negative or multi-hour offset and players report
+            // the wrong duration. A generic muxer option, so it is safe whatever
+            // container the master happens to be in.
+            "-avoid_negative_ts", "make_zero",
+            output,
+        ];
+
+        // Called off - its window closed, or the operator pressed Cancel: the cut is stopped
+        // rather than left to run on, and what it had written is not left as an export.
+        try
+        {
+            return FfmpegRun.Run(ffmpegPath, cut, length, progress, cancel);
+        }
+        finally
+        {
+            try { File.Delete(list); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>Whole files joined end to end into one, by stream copy.</summary>
+    private static FfmpegOutcome Join(string ffmpegPath, string high, string stem, IReadOnlyList<string> pieces,
+                                      string output, double seconds, Action<double> progress, CancellationToken cancel)
+    {
+        string list = WriteList(high, stem, pieces);
+
+        string[] join =
+        {
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-f", "concat", "-safe", "0",
+            "-i", list,
+            "-c", "copy",
+            "-avoid_negative_ts", "make_zero",
+            output,
+        };
+
+        try
+        {
+            return FfmpegRun.Run(ffmpegPath, join, seconds, progress, cancel);
+        }
+        finally
+        {
+            try { File.Delete(list); } catch (IOException) { }
+        }
+    }
+
+    internal static string WriteList(string high, string stem, IEnumerable<string> files)
+    {
+        string list = Path.Combine(high, $"{stem}.concat.txt");
+
+        var text = new StringBuilder();
+        foreach (string file in files)
+            text.AppendLine($"file '{file.Replace("'", "'\\''")}'");
+
+        File.WriteAllText(list, text.ToString(), new UTF8Encoding(false));
+        return list;
     }
 
     /// <summary>

@@ -920,7 +920,7 @@ public partial class PlaybackWindow : Window
         // is the room inserts have to grow the delay into, as Go Live last chose it.
         _lastDelayStatus = null;
         bool ipOnly = IpOnly;
-        LiveAir.Shared.Arm(SelectedDelay, TimeSpan.FromSeconds(Math.Max(0, _settings.LiveHeadroomSeconds)),
+        LiveAir.Shared.Arm(SelectedDelay, LiveAir.UnlimitedInsertRoom,
                            board?.Index ?? _settings.PlaybackBoardIndex, ipOnly ? Array.Empty<int>() : ChosenTxPorts,
                            SelectedStart, LiveAirOwner.Playback);
 

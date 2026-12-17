@@ -251,7 +251,7 @@ rem --------------------------------------------------- Add/Remove Programs entr
 for /f %%S in ('powershell -NoProfile -Command "[math]::Round((Get-ChildItem -Recurse -File '%TARGET%' ^| Measure-Object Length -Sum).Sum / 1KB)"') do set "SIZEKB=%%S"
 
 reg add "%UNINSTALL_KEY%" /f /v DisplayName     /t REG_SZ /d "Emerald" >nul
-reg add "%UNINSTALL_KEY%" /f /v DisplayVersion  /t REG_SZ /d "1.0.0" >nul
+reg add "%UNINSTALL_KEY%" /f /v DisplayVersion  /t REG_SZ /d "1.0.1" >nul
 reg add "%UNINSTALL_KEY%" /f /v Publisher       /t REG_SZ /d "Peregrine Broadcast" >nul
 reg add "%UNINSTALL_KEY%" /f /v InstallLocation /t REG_SZ /d "%TARGET%" >nul
 reg add "%UNINSTALL_KEY%" /f /v DisplayIcon     /t REG_SZ /d "%EXE%" >nul

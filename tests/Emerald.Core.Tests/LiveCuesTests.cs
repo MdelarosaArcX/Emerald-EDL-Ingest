@@ -44,6 +44,21 @@ public sealed class LiveCuesTests
         Assert.Equal("a", LiveCues.Due(1000, new[] { Insert("a", 1000) }, NoneDone)?.Id);
     }
 
+    /// <summary>
+    /// An overlay at the frame some media was inserted at plays after it, whatever the order they
+    /// are listed in: fired first, it would carry the recording past the frame and the insert would
+    /// never play.
+    /// </summary>
+    [Fact]
+    public void At_one_frame_the_inserts_fire_before_what_lays_over_it_in_the_order_listed()
+    {
+        LiveCue[] cues = [Overlay("over", 1000), Insert("a", 1000), Insert("b", 1000)];
+
+        Assert.Equal("a", LiveCues.Due(1000, cues, NoneDone)?.Id);
+        Assert.Equal("b", LiveCues.Due(1000, cues, new HashSet<string> { "a" })?.Id);
+        Assert.Equal("over", LiveCues.Due(1000, cues, new HashSet<string> { "a", "b" })?.Id);
+    }
+
     /// <summary>A frame skipped to hold the delay must not lose the insert.</summary>
     [Fact]
     public void An_insert_found_a_frame_or_two_late_still_fires()

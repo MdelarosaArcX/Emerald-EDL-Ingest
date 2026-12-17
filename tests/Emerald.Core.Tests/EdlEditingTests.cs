@@ -500,6 +500,33 @@ public sealed class EdlEditingTests
     }
 
     [Fact]
+    public void While_an_insert_plays_what_comes_after_it_at_the_same_frame_can_still_change()
+    {
+        static LiveCue Inserted(string id, long frames, long offset = 0) =>
+            new(id, IngestMode.Insert, $"{id}.mov", 1190, frames, frames, SourceOffset: offset);
+
+        LiveAir air = OnAir();
+        air.Submit(Revision(1, Inserted("head", 1627), Inserted("tail", 1195, 1627)));
+
+        // The head is on air: the recording waits at frame 1,190, which has not gone out.
+        air.SetPosition(new LiveAirPosition(1189, "head", 400), 3000);
+
+        // The tail, after it at the same frame, has not played: a piece laid over it is taken.
+        Assert.Equal(EdlVerdict.Accepted, air.Submit(Revision(2,
+            Inserted("head", 1627), Inserted("over", 500), Inserted("tail|over", 695, 2127))).Verdict);
+
+        // The head itself, playing now, cannot change.
+        EdlReceipt late = air.Submit(Revision(3, Inserted("head", 1000), Inserted("over", 500), Inserted("tail|over", 695, 2127)));
+        Assert.Equal(EdlVerdict.TooLate, late.Verdict);
+        Assert.Contains("playing on air now", late.Reason);
+
+        // Nor anything before the frame air waits at.
+        Assert.Equal(EdlVerdict.TooLate, air.Submit(Revision(4,
+            Inserted("head", 1627), Inserted("over", 500), Inserted("tail|over", 695, 2127),
+            new LiveCue("early", IngestMode.Overlay, "e.mov", 1100, 50, 50))).Verdict);
+    }
+
+    [Fact]
     public void A_change_to_frames_already_sent_is_refused_but_one_ahead_of_air_is_taken()
     {
         LiveAir air = OnAir();

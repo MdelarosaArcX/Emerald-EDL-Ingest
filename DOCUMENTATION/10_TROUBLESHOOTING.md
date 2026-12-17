@@ -139,13 +139,18 @@ select at, area, source, event, message from log_error order by at_ms desc limit
 |---|---|---|
 | "NO EDIT ZONE" | The change is within 10 s of air | Work further ahead |
 | Header shows `NOT ACKNOWLEDGED` | Transmitter did not read 3 attempts | Ctrl+Shift+E, and check the transmitter's state |
-| All edits refused after one | Known issue: a TooLate change blocks later versions | Undo that change. If undo also refuses, it stays until off air. |
+| All edits refused after one | Known issue: a TooLate change blocks later versions. Until 16 December a clip on V2 over an insert, or a change to a later insert at the point one was playing, caused it. | Undo that change. If undo also refuses, it stays until off air. |
+| On-air mark stops just before an insert, while the insert is on air | Fixed 16 December: the mark could not find the piece air was playing when the item had been split (dropped on, or covered from a higher layer) or air was on an older version. | Update to a build with the fix. |
+| Big screen plays the V1 clip where V2 covers it | Fixed 17 December. Air played V2, but the big screen told clips apart only by their file: with the same file on V1 and V2 it played on through one instead of moving to the other, and its sound level was V1's. | Update to a build with the fix. With different files it was already right. |
+| Delete Scene, Del1 or Del2 refused: "The marked range runs into an ingest item" | Ingest media in a marked range is deleted with it from 17 December. | Update. Still refused: a range across a scene cut or other deleted scenes, or into an item on air now. |
+| Empty ingest folder left after the recording ended | Fixed 17 December: the folder is removed whichever way the recording ends. Before, only Stop removed it, and only once the receiver had reported its format. | Update. Folders left from before go when Live Edit next opens, once they are 24 hours old. |
+| Export leaves out the ingest media in the marked range | From 17 December a range with ingest media in it is exported as the timeline plays it, rendered in the recording's format. | Update. |
 | Last segment stays "still being recorded" | Known issue: fingerprint excludes the newest file | Press Refresh or Sync. |
 | Timeline does not change day | The above, or something is playing by hand, or you chose a different day | See [the rules](05_MEDIA_PROCESSING.md#midnight-rollover) |
 | Cue audio buzzes | Fixed (A3): the sound of a placed item was read at the wrong position. A build from before the fix still does it. | Update to a build with the fix. If it still buzzes, check the file's own audio. |
 | Deleted picture briefly on air | Known issue: Repeat during a deleted scene | Check `delay.trouble` |
 | Export is off by the length of an insert | Known issue: ruler and captured frames mixed | Export before placing inserts |
-| Placements gone after closing | Not saved, by design | Finish before closing |
+| Placements gone after closing | They are kept per recording and put back when that recording shows on the ruler. Look for `liveedit.savefailed`, `liveedit.restorefailed` or `liveedit.storefailed` | Check `emerald.db` in the data folder is writable |
 | Clip will not play | Master can't play, as Media Foundation has no DNxHD decoder. Proxy might be open. | Proxy is used automatically. Check the low-res folder. |
 | "Cannot go live: TXn (owner) already in use" | Another module holds it | Stop that module |
 
@@ -164,7 +169,7 @@ select at, area, source, event, message from log_error order by at_ms desc limit
 | Viewers can't open the IP stream | MediaMTX not running, IP stream OFF, or firewall | Start MediaMTX, switch IP stream ON on the playback deck, allow 8889/8880 on the local network. The deck shows the state under the addresses. |
 | IP stream "reconnecting" | MediaMTX is not reachable at the Send to address | Check MediaMTX is running and the address. Air is not affected. |
 | Phone plays HLS but WebRTC page stays black | WebRTC needs UDP 8189 through the firewall | Allow it, or use the HLS address |
-| An earlier day shows fewer lines than happened | More than the limit: the window holds 20,000 rows, the remote page the newest 5000 of a day | Narrow by area, or read `emerald.db` directly |
+| An earlier day shows fewer lines than happened | More than the limit: the Monitor holds 20,000 rows, the remote page the newest 5000 of a day. The **Logs** window (Monitor) and **All logs** (Live Edit) have no limit | Narrow by area, or read `emerald.db` directly |
 
 ## Hardware checks
 

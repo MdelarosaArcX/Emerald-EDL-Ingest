@@ -135,6 +135,9 @@ public partial class LiveEditWindow
             : Visibility.Collapsed;
 
         // Rebinding is not a choice by the operator: nothing restarts in the monitor because of it.
+        // The star on each clip, except in the favourites themselves.
+        IngestList.Tag = open.IsFavorites ? Visibility.Collapsed : Visibility.Visible;
+
         _rebinding = true;
         IngestList.ItemsSource = clips;
         CapturedClip? select = clips.FirstOrDefault(c => string.Equals(c.Path, want, StringComparison.OrdinalIgnoreCase));
@@ -172,7 +175,8 @@ public partial class LiveEditWindow
         _ingestSelectAfter = select;
         OpenIngestFolder(new IngestFolder(name, folderPath,
                                           RecordingSequence.FolderStartedAt(name) ?? DateTime.Now, 0,
-                                          name == IngestLibrary.LiveRecordingFolder(), IsLoose: false));
+                                          name == IngestLibrary.LiveRecordingFolder(), IsLoose: false,
+                                          IsFavorites: IngestLibrary.IsFavoritesName(name)));
     }
 
     private void IngestBack_Click(object sender, RoutedEventArgs e)
@@ -210,6 +214,111 @@ public partial class LiveEditWindow
     {
         if (IngestLibrary.LiveRecordingFolder() is { } live && !Directory.Exists(IngestLibrary.FolderFor(root, live)))
             IngestLibrary.Ensure(root, live);
+
+        // The favourites are always there, at the top of the list.
+        if (!Directory.Exists(IngestLibrary.FolderFor(root, IngestLibrary.FavoritesName)))
+            IngestLibrary.EnsureFavorites(root);
+    }
+
+    /// <summary>
+    /// When the window opens: ingest folders of recordings that ended with nothing put in them are
+    /// removed, as the deck does when a recording stops - this catches those it never saw stop.
+    /// </summary>
+    private static void TidyIngestFolders(string root)
+    {
+        string? live = IngestLibrary.LiveRecordingFolder();
+
+        _ = Task.Run(() =>
+        {
+            IReadOnlyList<string> removed = IngestLibrary.RemoveEmptyFolders(root, live);
+
+            if (removed.Count > 0)
+                ActivityLog.Shared.Info(LogSource.LiveEdit,
+                    $"INGEST  removed {removed.Count} empty ingest folder(s) of recordings that ended with nothing in them: " +
+                    string.Join(", ", removed.Take(10)) + (removed.Count > 10 ? ", ..." : "") + ".",
+                    @event: "liveedit.ingesttidy", file: root);
+        });
+    }
+
+    // ------------------------------------------------------------------ favourites
+
+    /// <summary>
+    /// The star on a clip: it moves - low-res and high-res - into the favourites folder, at the top
+    /// of the folder list. Anything placed on the timeline from it follows it there, here and in the
+    /// edits kept for other recordings. Refused while air is using it, or about to.
+    /// </summary>
+    private void IngestFavorite_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+
+        if ((sender as FrameworkElement)?.DataContext is not CapturedClip clip) return;
+
+        string root = IngestRoot();
+        if (IngestLibrary.IsFavorite(root, clip.Path)) return;
+
+        string? master = IngestLibrary.MasterFor(clip.Path);
+        bool Same(string a, string? b) => b is not null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+        List<Overlay> using_ = _overlays.Where(o => Same(o.Path, master) || Same(o.Path, clip.Path)).ToList();
+        List<IngestItem> items = IngestItems();
+
+        if (using_.FirstOrDefault(o => o.Plan is not null && !Editable(RulerSpan(o, items).From)) is { } busy)
+        {
+            Refuse($"{clip.DisplayName} is on air, or about to be, at {Stamp(RulerSpan(busy, items).From)} - it can be moved " +
+                   "to the favourites once air is past it.");
+            return;
+        }
+
+        // The small monitor lets go of it, or Windows will not move it.
+        if (string.Equals(_monitoring, clip.Path, StringComparison.OrdinalIgnoreCase)) StopMonitor();
+
+        (string Low, string? High) moved;
+
+        try
+        {
+            moved = IngestLibrary.MoveToFavorites(root, clip.Path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Refuse($"{clip.DisplayName} could not be moved to the favourites: {ex.Message}");
+            return;
+        }
+
+        // What is placed points at where the file is now.
+        string newPath(string old) => Same(old, master) && moved.High is not null ? moved.High : moved.Low;
+
+        // Undo keeps the placements themselves, so it keeps the new path too.
+        foreach (Overlay overlay in using_) overlay.Path = newPath(overlay.Path);
+
+        if (using_.Count > 0)
+        {
+            PushCues("a placed clip moved to the favourites");
+            Draw();
+        }
+
+        string to = moved.High ?? moved.Low;
+
+        // Recordings open here are written from the timeline; the rest are pointed at it in the database.
+        if (Edits() is { } store)
+        {
+            try
+            {
+                if (master is not null) store.MovePath(master, to, skip: _editsLoaded);
+                store.MovePath(clip.Path, moved.Low, skip: _editsLoaded);
+            }
+            catch (Exception ex)
+            {
+                ActivityLog.Shared.Warn(LogSource.LiveEdit,
+                    $"INGEST  the kept edits could not be pointed at {to}: {ex.Message}", @event: "liveedit.favoritefailed");
+            }
+        }
+
+        ActivityLog.Shared.Info(LogSource.LiveEdit,
+            $"INGEST  {clip.DisplayName} moved to the favourites{(using_.Count > 0 ? $"; {using_.Count} placed item(s) follow it" : "")}.",
+            @event: "liveedit.favorite", file: to);
+
+        StoreText.Text = $"{clip.DisplayName} is in the favourites now - at the top of the folder list.";
+        LoadIngest();
     }
 
     // ------------------------------------------------------------------ the path

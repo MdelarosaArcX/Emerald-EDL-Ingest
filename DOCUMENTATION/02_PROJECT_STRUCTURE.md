@@ -6,7 +6,7 @@ Line references are to commit `dd8e4a7`. "Depended on by" names real callers fou
 
 ```
 Emerald.sln                 solution, maps Any CPU to x64 for every project
-Directory.Build.props       one version number (1.0.0) for all projects
+Directory.Build.props       one version number (1.0.1) for all projects
 readme.md                   long design notes; partly out of date
 PROTOCOL.md                 the EDL record JSON format
 CLAUDE.md                   instructions for coding assistants

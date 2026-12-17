@@ -79,6 +79,9 @@ public partial class EdlWindow : Window
     private PlayoutService? _playout;
     private readonly SdiCapture _capture = new();
     private bool _captureArmed;
+
+    /// <summary>The folder of the recording this window started, for its ingest folder to be tidied when it stops.</summary>
+    private string? _captureFolder;
     private readonly ObservableCollection<LogEntry> _log = new();
     private readonly ObservableCollection<QueueRow> _queueRows = new();
 
@@ -1470,6 +1473,7 @@ public partial class EdlWindow : Window
         {
             _captureArmed = false;
             _capture.Stop();
+            TidyCaptureFolder();
 
             Log("Recording while on air turned off - the EDL's own recording has stopped. " +
                 "What is on air is unaffected.", LogLevel.Warn);
@@ -1533,7 +1537,28 @@ public partial class EdlWindow : Window
         {
             _captureArmed = false;
             _capture.Stop();
+            TidyCaptureFolder();
         }
+    }
+
+    /// <summary>
+    /// The recording this window started has stopped: its ingest folder goes if nothing was ever put
+    /// in it, as the capture deck does with its own.
+    /// </summary>
+    private void TidyCaptureFolder()
+    {
+        if (_captureFolder is not { } ended) return;
+        _captureFolder = null;
+
+        string root = IngestLibrary.RootFor(_settings);
+
+        _ = Task.Run(() =>
+        {
+            if (IngestLibrary.RemoveIfEmpty(root, ended))
+                ActivityLog.Shared.Info(LogSource.Capture,
+                    $"The ingest folder for {ended} was removed: the EDL's recording ended with nothing exported or dropped into it.",
+                    @event: "capture.ingestfolderremoved", file: IngestLibrary.FolderFor(root, ended));
+        });
     }
 
     private void StartCapture()
@@ -1571,6 +1596,7 @@ public partial class EdlWindow : Window
 
         // Its ingest folder, as the deck makes one for its own recordings.
         IngestLibrary.Ensure(IngestLibrary.RootFor(_settings), naming.Folder);
+        _captureFolder = naming.Folder;
 
         Log($"Recording the receiver while on air, into {naming.Folder}. " +
             "This is the EDL's own recording, separate from the capture deck's.", LogLevel.Info);

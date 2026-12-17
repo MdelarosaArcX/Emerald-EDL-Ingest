@@ -5,7 +5,27 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{StaticResource Bg}">
 
-    <Grid Margin="16">
+    <Window.Resources>
+        <!-- A row of the log: plain, with a faint band when selected, so lines can be picked and copied. -->
+        <Style x:Key="LogRowItem" TargetType="ListBoxItem">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="b" Background="Transparent" Padding="2,1">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#1C2635"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="Layout" Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -14,19 +34,19 @@
             <RowDefinition Height="3*"/>
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0">
+        <Grid x:Name="EdlHeader" Grid.Row="0">
             <TextBlock Text="EDL" Foreground="{StaticResource Ok}" FontSize="13" FontWeight="Bold"/>
             <TextBlock x:Name="LiveText" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="11.5"
                        FontWeight="Bold" Foreground="{StaticResource Muted}"/>
         </Grid>
 
-        <TextBlock Grid.Row="1" Margin="0,4,0,6" FontSize="10.5" Foreground="{StaticResource Muted}"
+        <TextBlock x:Name="EdlHint" Grid.Row="1" Margin="0,4,0,6" FontSize="10.5" Foreground="{StaticResource Muted}"
                    TextWrapping="Wrap"
                    Text="Every ingest item and deleted scene on the timeline, in the order the recording reaches it, and when it goes to air."/>
 
         <!-- The schedule. A list rather than a grid control so it carries the look of the rest of
              the window; the columns are fixed widths, which a schedule this short can afford. -->
-        <Border Grid.Row="2" Background="{StaticResource PanelDeep}" BorderBrush="{StaticResource Line}"
+        <Border x:Name="EdlPanel" Grid.Row="2" Background="{StaticResource PanelDeep}" BorderBrush="{StaticResource Line}"
                 BorderThickness="1" CornerRadius="5" Padding="8,6">
             <DockPanel>
                 <Grid DockPanel.Dock="Top" Margin="0,0,0,4">
@@ -78,33 +98,51 @@
             </DockPanel>
         </Border>
 
-        <Grid Grid.Row="3" Margin="0,14,0,6">
-            <TextBlock Text="LOG" Foreground="{StaticResource Ok}" FontSize="13" FontWeight="Bold"/>
-            <Button Content="Clear" Style="{StaticResource GhostButton}" HorizontalAlignment="Right"
-                    Height="22" Padding="10,0" FontSize="10.5" Click="Clear_Click"
-                    ToolTip="Clear this view. The record on disk is kept."/>
+        <Grid x:Name="LogHeader" Grid.Row="3" Margin="0,14,0,6">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="LogTitle" Text="LOG" Foreground="{StaticResource Ok}" FontSize="13" FontWeight="Bold"/>
+                <TextBlock x:Name="LogCount" Margin="10,0,0,0" FontFamily="Consolas" FontSize="11"
+                           Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="AllLogsButton" Content="All logs" Style="{StaticResource GhostButton}"
+                        Height="22" Padding="10,0" FontSize="10.5" Click="AllLogs_Click"
+                        ToolTip="Open a window with only the log: every line of today, from every part of Emerald"/>
+                <Button Content="Copy" Style="{StaticResource GhostButton}" Margin="6,0,0,0"
+                        Height="22" Padding="10,0" FontSize="10.5" Click="Copy_Click"
+                        ToolTip="Copy the selected lines, or every line shown when none is selected (Ctrl+C)"/>
+                <Button Content="Clear" Style="{StaticResource GhostButton}" Margin="6,0,0,0"
+                        Height="22" Padding="10,0" FontSize="10.5" Click="Clear_Click"
+                        ToolTip="Clear this view. The record on disk is kept."/>
+            </StackPanel>
         </Grid>
 
         <Border Grid.Row="4" Background="{StaticResource PanelDeep}" BorderBrush="{StaticResource Line}"
                 BorderThickness="1" CornerRadius="5" Padding="8,6">
-            <ScrollViewer x:Name="LogScroller" VerticalScrollBarVisibility="Auto">
-                <ItemsControl x:Name="LogList">
-                    <ItemsControl.ItemTemplate>
+            <!-- Virtualizing: the all-logs window holds the whole day, tens of thousands of lines. -->
+            <ListBox x:Name="LogList" Background="Transparent" BorderThickness="0"
+                     SelectionMode="Extended" ItemContainerStyle="{StaticResource LogRowItem}"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                    <ListBox.ItemTemplate>
                         <DataTemplate>
                             <Grid Margin="0,1">
                                 <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="{Binding Time}" FontFamily="Consolas" FontSize="10.5"
                                            Foreground="{StaticResource Muted}" Margin="0,0,10,0"/>
-                                <TextBlock Grid.Column="1" Text="{Binding Message}" FontSize="11" TextWrapping="Wrap"
+                                <TextBlock Grid.Column="1" Text="{Binding Source}" FontFamily="Consolas" FontSize="10"
+                                           Foreground="{StaticResource Muted}" Width="{Binding SourceWidth}"/>
+                                <TextBlock Grid.Column="2" Text="{Binding Message}" FontSize="11" TextWrapping="Wrap"
                                            Foreground="{Binding Brush}"/>
                             </Grid>
                         </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </ScrollViewer>
+                    </ListBox.ItemTemplate>
+            </ListBox>
         </Border>
     </Grid>
 </Window>

@@ -37,6 +37,62 @@ public partial class IngestDropDialog : Window
     /// <summary>The start last typed, kept while a range mode has the box showing mark in.</summary>
     private string _typed = "";
 
+    /// <summary>
+    /// Where on the screen, in device pixels, the dialog should sit just above: mark in on the
+    /// timeline. Null to centre it on Live Edit as before. Centred, it opened over the big screen,
+    /// a long way from the marks it is about.
+    /// </summary>
+    public Point? Near { get; init; }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+
+        if (Near is not { } device || PresentationSource.FromVisual(this)?.CompositionTarget is not { } target) return;
+
+        // Device pixels to the units Left and Top are in, so it lands right on a scaled display.
+        Point at = target.TransformFromDevice.Transform(device);
+        Rect work = SystemParameters.WorkArea;
+
+        // Its height once laid out; SizeToContent has not run yet.
+        Measure(new Size(Width, double.PositiveInfinity));
+        double height = DesiredSize.Height > 0 ? DesiredSize.Height : 560;
+
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = Math.Clamp(at.X - Width / 2, work.Left, Math.Max(work.Left, work.Right - Width));
+        Top = Math.Clamp(at.Y - height - 8, work.Top, Math.Max(work.Top, work.Bottom - height));
+    }
+
+    /// <summary>
+    /// Alt+1 to Alt+4 choose Overlay, Fit to fill, Replace, Insert - with the start box taking
+    /// digits, the number keys alone would type into it. Enter places, Esc cancels.
+    /// </summary>
+    protected override void OnPreviewKeyDown(System.Windows.Input.KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+
+        if (System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.Alt) return;
+
+        System.Windows.Input.Key key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+
+        RadioButton? pick = key switch
+        {
+            System.Windows.Input.Key.D1 or System.Windows.Input.Key.NumPad1 => OverlayRadio,
+            System.Windows.Input.Key.D2 or System.Windows.Input.Key.NumPad2 => FitRadio,
+            System.Windows.Input.Key.D3 or System.Windows.Input.Key.NumPad3 => ReplaceRadio,
+            System.Windows.Input.Key.D4 or System.Windows.Input.Key.NumPad4 => InsertRadio,
+            _ => null,
+        };
+
+        if (pick is null) return;
+
+        e.Handled = true;
+        if (!pick.IsEnabled) return;
+
+        pick.IsChecked = true;
+        ShowEffect();
+    }
+
     /// <param name="dropFrame">
     /// Where it goes unless another is typed: the timeline's mark in. A drop needs one, because the
     /// pointer is rarely frame accurate.

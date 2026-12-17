@@ -135,6 +135,14 @@ public partial class ShellWindow : Window
 
     /// <summary>When this recording rolled, local time, as its folder is named.</summary>
     private DateTime _recordRolledAt;
+
+    /// <summary>
+    /// This recording's folder name, kept from when it started for its ingest folder to be tidied
+    /// when it stops. Not read back from PipelineState: that names the recording only once the
+    /// receiver has said what it locked to, and a recording stopped without that left its empty
+    /// ingest folder behind.
+    /// </summary>
+    private string? _recordFolder;
     private TimeSpan? _recordLimit;
 
     // Bumped whenever the strip is rebuilt, so thumbnails from a previous pass are dropped
@@ -1414,6 +1422,7 @@ public partial class ShellWindow : Window
         // Its ingest folder too, now rather than at the first export: Live Edit lists it straight
         // away, on air at the top, and anything dropped in for this recording has somewhere to go.
         string ingestRoot = IngestLibrary.RootFor(_settings);
+        _recordFolder = naming.Folder;
         if (IngestLibrary.Ensure(ingestRoot, naming.Folder) is null)
             ActivityLog.Shared.Warn(LogSource.Capture,
                 $"The ingest folder for {naming.Folder} could not be made in {ingestRoot}; Live Edit will try again.",
@@ -1595,7 +1604,7 @@ public partial class ShellWindow : Window
     private IEnumerable<TimeSpan> ReadySizes() =>
         new[]
         {
-            Math.Max(300, _settings.LiveDelaySeconds + _settings.LiveHeadroomSeconds),
+            Math.Max(300, _settings.LiveDelaySeconds + (int)LiveAir.UnlimitedInsertRoom.TotalSeconds),
             300,
             120,
         }
@@ -1622,7 +1631,7 @@ public partial class ShellWindow : Window
                 if (keep > size) keep = size;
 
                 _readyLine = DelayLine.Create(App.TidalLockRingFolder(_settings), format, size, TimeSpan.Zero,
-                                              DelayInMemory(keep, TimeSpan.FromSeconds(Math.Max(0, _settings.LiveHeadroomSeconds)), format),
+                                              DelayInMemory(keep, LiveAir.UnlimitedInsertRoom, format),
                                               required: keep, ffmpeg: Ffmpeg.Locate(_settings.FfmpegPath));
                 break;
             }
@@ -1695,10 +1704,10 @@ public partial class ShellWindow : Window
 
         if (room < TimeSpan.Zero) room = TimeSpan.Zero;
 
-        ActivityLog.Shared.Warn(LogSource.Capture,
-            $"DELAY  room for {(int)room.TotalSeconds} s of inserts in all, rather than the " +
-            $"{TidalLock.Describe(LiveAir.Shared.Headroom)} asked for: that is what the delay line can hold behind a delay of " +
-            $"{TidalLock.Describe(LiveAir.Shared.Delay)}. Live Edit refuses a longer insert. A shorter delay or more memory makes room.",
+        ActivityLog.Shared.Info(LogSource.Capture,
+            $"DELAY  room for {TidalLock.Describe(room)} of inserts in all: as much as the delay line can hold behind a delay of " +
+            $"{TidalLock.Describe(LiveAir.Shared.Delay)} with this computer's memory. Live Edit refuses a longer insert. " +
+            "A shorter delay or more memory makes more room.",
             @event: "delay.insertroom", correlation: _capture.SessionId);
 
         LiveAir.Shared.FitHeadroom(room);
@@ -1982,6 +1991,10 @@ public partial class ShellWindow : Window
         _airborneAudio = null;
         RefreshCaptureAudioState();
 
+        // Which recording this was, before the state that names it is cleared.
+        string? endedFolder = _recordFolder ?? IngestLibrary.LiveRecordingFolder();
+        _recordFolder = null;
+
         // The strip and the delay options both read this. A panel still saying RECORDING ten
         // minutes after the deck stopped is the lie PipelineState exists to avoid.
         PipelineState.Shared.ClearCapture();
@@ -1999,8 +2012,26 @@ public partial class ShellWindow : Window
         UpdateRecordUi();
         RefreshClips();
 
+        TidyIngestFolder(endedFolder);
+
         // The recorder held the receiver; the preview can have it back.
         StartPreview();
+    }
+
+    /// <summary>A recording's ingest folder, made when it started, removed again if nothing was ever put in it.</summary>
+    private void TidyIngestFolder(string? endedFolder)
+    {
+        if (endedFolder is null) return;
+
+        string ingestRoot = IngestLibrary.RootFor(_settings);
+
+        _ = Task.Run(() =>
+        {
+            if (IngestLibrary.RemoveIfEmpty(ingestRoot, endedFolder))
+                ActivityLog.Shared.Info(LogSource.Capture,
+                    $"The ingest folder for {endedFolder} was removed: the recording ended with nothing exported or dropped into it.",
+                    @event: "capture.ingestfolderremoved", file: IngestLibrary.FolderFor(ingestRoot, endedFolder));
+        });
     }
 
     /// <summary>The Set Duration field, or null when it is empty or zero.</summary>
@@ -3002,6 +3033,11 @@ public partial class ShellWindow : Window
             _recordLimit = null;
             UpdateRecordUi();
             RefreshClips();
+
+            // Ended all the same: its ingest folder goes if nothing was put in it.
+            TidyIngestFolder(_recordFolder);
+            _recordFolder = null;
+
             StartPreview();
             return;
         }
@@ -3172,7 +3208,25 @@ public partial class ShellWindow : Window
         _cue.Stop();
         Player.Close();
 
+        bool wasRecording = _recording || _capture.IsRunning;
         _capture.Stop();
+
+        // Closed while recording: the recording has ended here too, and an ingest folder nothing
+        // was put in goes, as it does when Stop is pressed.
+        if (wasRecording && _recordFolder is { } ended)
+        {
+            _recordFolder = null;
+
+            try
+            {
+                if (IngestLibrary.RemoveIfEmpty(IngestLibrary.RootFor(_settings), ended))
+                    ActivityLog.Shared.Info(LogSource.Capture,
+                        $"The ingest folder for {ended} was removed: the recording ended with nothing exported or dropped into it.",
+                        @event: "capture.ingestfolderremoved");
+            }
+            catch (Exception) { /* closing: the next sweep catches it */ }
+        }
+
         _preview.Dispose();
         _ipPreview.Dispose();
         _audio.Dispose();

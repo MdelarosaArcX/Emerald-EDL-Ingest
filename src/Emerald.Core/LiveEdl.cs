@@ -116,6 +116,28 @@ public static class EdlDiff
         return earliest;
     }
 
+    /// <summary>
+    /// While the insert <paramref name="playingId"/> is on air: the first of it and the inserts
+    /// before it at the same frame of the recording - those that have played, as air fires them in
+    /// the order listed - that <paramref name="after"/> changes or takes away, or null when it
+    /// leaves them all as they were. Null too when what is playing is not an insert.
+    /// </summary>
+    public static LiveCue? ChangesPlayedInsert(IReadOnlyList<LiveCue> before, IReadOnlyList<LiveCue> after, string playingId)
+    {
+        if (before.FirstOrDefault(c => c.Id == playingId) is not { Mode: IngestMode.Insert } playing) return null;
+
+        foreach (LiveCue cue in before)
+        {
+            if (cue.Mode == IngestMode.Insert && cue.RecordingFrame == playing.RecordingFrame &&
+                after.FirstOrDefault(c => c.Id == cue.Id) != cue)
+                return cue;
+
+            if (cue.Id == playingId) break;
+        }
+
+        return null;
+    }
+
     /// <summary>Where one cue's two versions first differ, or null when they are the same.</summary>
     public static long? EarliestChange(LiveCue before, LiveCue after)
     {

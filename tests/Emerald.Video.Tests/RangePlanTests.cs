@@ -233,4 +233,27 @@ public sealed class RangePlanTests
 
         Assert.Equal(new[] { new RangePart("m1.mov", 7000, 500), new RangePart("m2.mov", 0, 500) }, parts);
     }
+
+    [Fact]
+    public void Parts_with_no_run_starts_are_one_run()
+    {
+        var parts = new[] { new RangePart("a", 10, 90), new RangePart("b", 0, 50) };
+
+        var runs = RangeExport.Runs(parts, null);
+
+        Assert.Single(runs);
+        Assert.Equal(parts, runs[0]);
+    }
+
+    [Fact]
+    public void Parts_are_split_where_the_recording_jumps()
+    {
+        var parts = new[] { new RangePart("a", 10, 90), new RangePart("b", 0, 50), new RangePart("b", 900, 100) };
+
+        var runs = RangeExport.Runs(parts, new[] { 2, 0, 7 });
+
+        Assert.Equal(2, runs.Count);
+        Assert.Equal(parts[..2], runs[0]);
+        Assert.Equal(parts[2..], runs[1]);
+    }
 }

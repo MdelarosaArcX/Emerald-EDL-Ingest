@@ -509,4 +509,131 @@ public sealed class IngestTimelineTests
         foreach (IngestItem item in ordered)
             Assert.Equal(IngestTimeline.RulerStart(item, shuffled), IngestTimeline.RulerStart(item, ordered));
     }
+
+    // ------------------------------------------------------------------ the recording a marked range shows
+
+    private static IngestItem Cut(long from, long to)
+    {
+        Assert.True(IngestPlacement.TryPlanCut(from, to, out IngestPlan plan, out string? problem), problem);
+        return new IngestItem("", plan);
+    }
+
+    [Fact]
+    public void With_nothing_placed_a_marked_range_is_those_recording_frames()
+    {
+        var runs = IngestTimeline.RecordingRuns(2000, 3000, 0, 100_000, None);
+
+        Assert.Equal(new[] { (2000L, 3000L) }, runs);
+    }
+
+    [Fact]
+    public void An_insert_before_the_marks_is_taken_off_them_so_the_export_is_not_late()
+    {
+        // A 250-frame insert at 1000 pushes everything after it 250 frames along the ruler: the
+        // ruler's 5000 is the recording's 4750. This was the export a few seconds off.
+        IngestItem insert = Item(IngestMode.Insert, ingest: 250, drop: 1000);
+
+        var runs = IngestTimeline.RecordingRuns(5000, 6000, 0, 100_000, new[] { insert });
+
+        Assert.Equal(new[] { (4750L, 5750L) }, runs);
+    }
+
+    [Fact]
+    public void A_deleted_scene_before_the_marks_is_added_back_so_the_export_is_not_early()
+    {
+        var runs = IngestTimeline.RecordingRuns(5000, 6000, 0, 100_000, new[] { Cut(1000, 1500) });
+
+        Assert.Equal(new[] { (5500L, 6500L) }, runs);
+    }
+
+    [Fact]
+    public void An_insert_inside_the_marks_has_no_recording_frames_and_the_recording_runs_on_either_side()
+    {
+        // Ruler 900..1400 shows recording 900..1000, then the insert's 250, then recording from
+        // 1000 again: one run of recording, the insert left out.
+        IngestItem insert = Item(IngestMode.Insert, ingest: 250, drop: 1000);
+
+        var runs = IngestTimeline.RecordingRuns(900, 1400, 0, 100_000, new[] { insert });
+
+        Assert.Equal(new[] { (900L, 1150L) }, runs);
+    }
+
+    [Fact]
+    public void A_deleted_scene_inside_the_marks_splits_the_recording_into_two_runs()
+    {
+        var runs = IngestTimeline.RecordingRuns(900, 1200, 0, 100_000, new[] { Cut(1000, 1500) });
+
+        Assert.Equal(new[] { (900L, 1000L), (1500L, 1700L) }, runs);
+    }
+
+    [Fact]
+    public void Media_laid_over_the_recording_does_not_move_it()
+    {
+        IngestItem overlay = Item(IngestMode.Overlay, ingest: 250, drop: 1000);
+
+        var runs = IngestTimeline.RecordingRuns(900, 1400, 0, 100_000, new[] { overlay });
+
+        Assert.Equal(new[] { (900L, 1400L) }, runs);
+    }
+
+    [Fact]
+    public void A_range_past_the_recording_is_cut_to_it()
+    {
+        var runs = IngestTimeline.RecordingRuns(-500, 700, 100, 600, None);
+
+        Assert.Equal(new[] { (100L, 600L) }, runs);
+    }
+
+    // ------------------------------------------------------------------ inserts back to back
+
+    private static IngestItem Insert(long frames, long at, string id, string path = "clip.mov") =>
+        new(path, new IngestPlan(IngestMode.Insert, at, frames, frames, 1, frames), id);
+
+    [Fact]
+    public void Two_inserts_at_one_point_play_one_after_the_other_in_the_order_listed()
+    {
+        // The same file, inserted twice at frame 1000: only the ids tell them apart.
+        IngestItem first = Insert(50, 1000, "a");
+        IngestItem second = Insert(50, 1000, "b");
+        IngestItem[] items = { first, second };
+
+        Assert.Equal(1000, IngestTimeline.RulerStart(first, items));
+        Assert.Equal(1050, IngestTimeline.RulerStart(second, items));
+
+        Assert.Equal(0, IngestTimeline.At(1050, items).Offset);
+        Assert.Equal(1000, IngestTimeline.At(1050, items).CapturedFrame);
+        Assert.False(IngestTimeline.At(1100, items).OnIngest);
+        Assert.Equal(1000, IngestTimeline.At(1100, items).CapturedFrame);
+        Assert.Equal(1100, IngestTimeline.RulerFrameOf(1000, items));
+    }
+
+    [Fact]
+    public void An_overlay_listed_after_an_insert_at_its_point_starts_where_the_insert_ends()
+    {
+        IngestItem insert = Insert(50, 1000, "a");
+        IngestItem over = new("over.mov", new IngestPlan(IngestMode.Overlay, 1000, 30, 30, 1, 0), "b");
+        IngestItem[] items = { insert, over };
+
+        Assert.Equal(1050, IngestTimeline.RulerStart(over, items));
+        Assert.Equal("over.mov", IngestTimeline.At(1050, items).Path);
+        Assert.Equal(1030, IngestTimeline.At(1080, items).CapturedFrame);
+    }
+
+    [Fact]
+    public void Without_ids_items_at_one_point_are_found_where_they_always_were()
+    {
+        IngestItem first = new("a.mov", new IngestPlan(IngestMode.Insert, 1000, 50, 50, 1, 50));
+        IngestItem second = new("b.mov", new IngestPlan(IngestMode.Insert, 1000, 50, 50, 1, 50));
+
+        Assert.Equal(1000, IngestTimeline.RulerStart(second, new[] { first, second }));
+    }
+
+    [Fact]
+    public void An_item_started_into_its_file_plays_from_there()
+    {
+        IngestItem rest = new("clip.mov", new IngestPlan(IngestMode.Overlay, 1000, 100, 100, 1, 0, SourceOffset: 40), "a");
+
+        Assert.Equal(40, IngestTimeline.At(1000, new[] { rest }).Offset);
+        Assert.Equal(65, IngestTimeline.At(1025, new[] { rest }).Offset);
+    }
 }

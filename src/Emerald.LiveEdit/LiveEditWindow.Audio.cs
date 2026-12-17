@@ -16,8 +16,8 @@ namespace Emerald.LiveEdit;
 ///
 /// It works like a clip in an editor. <b>C</b> cuts the recording's sound at the playhead; a click
 /// on its lane picks up the sound of the segment under it, between any cuts in it (or the marked
-/// range, when the click is inside the marks). A click on the ingest audio lane picks up that
-/// item's sound. Either can be made louder or quieter a decibel at a time.
+/// range, when the click is inside the marks). A click on the lower half of an ingest item, its
+/// sound, picks up that item's sound. Either can be made louder or quieter a decibel at a time.
 /// To take sound out, delete the scene: picture and sound go together, on air and on this lane.
 ///
 /// What is set here is what goes to air. The levels are handed to the transmitter with the cues,
@@ -142,10 +142,10 @@ public partial class LiveEditWindow
     private void AudioDown_Click(object sender, RoutedEventArgs e) => NudgeSound(-1);
     private void AudioUp_Click(object sender, RoutedEventArgs e) => NudgeSound(+1);
 
-    /// <summary>The sound picked up a decibel up or down: an ingest item's, or a piece of the recording's.</summary>
+    /// <summary>The sound picked up a decibel up or down: the selected ingest item's, or a piece of the recording's.</summary>
     private void NudgeSound(double by)
     {
-        if (_selectedSound) NudgeSelectedGain(by);
+        if (_audioPiece is null && _selected is { IsMedia: true, HasAudio: true }) NudgeSelectedGain(by);
         else NudgeAudio(by);
     }
 
@@ -316,8 +316,8 @@ public partial class LiveEditWindow
             _soundItem = item;
         }
 
-        long at = IngestTimeline.RulerStart(new IngestItem(item.Path, plan), IngestItems());
-        TimeSpan want = TimeSpan.FromSeconds((_at - at) * plan.Speed / _rate);
+        long at = IngestTimeline.RulerStart(new IngestItem(item.Path, plan, item.Id), IngestItems());
+        TimeSpan want = TimeSpan.FromSeconds((plan.SourceOffset + (_at - at) * plan.Speed) / _rate);
 
         _sound.SpeedRatio = plan.Speed;
         _sound.IsMuted = MuteButton.IsChecked == true;
@@ -359,7 +359,7 @@ public partial class LiveEditWindow
             if (overlay.Plan is not { } plan || plan.Mode is IngestMode.Insert or IngestMode.Cut) continue;
             if (sound ? !plan.HasAudio : !plan.HasVideo) continue;
 
-            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), items);
+            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan, overlay.Id), items);
             if (at + plan.Frames < start || at > start + span) continue;
 
             double from = Math.Max(0, (at - start) / (double)span * width);
@@ -410,15 +410,6 @@ public partial class LiveEditWindow
                 StrokeThickness = chosen ? 2 : 1,
                 StrokeDashArray = record?.Conform == EdlConformStatus.Conformed ? null : Dash42,
                 Margin = new Thickness(from, 0, 0, 0),
-                ToolTip = $"Deleted scene: {IngestPlacement.Describe(overlay.Plan!.Value, _rate)}\n" +
-                          $"{Stamp(at)} to {Stamp(end)}\n" +
-                          (record?.Conform switch
-                          {
-                              EdlConformStatus.Conformed => $"Conformed in EDL v{record.ConformedVersion}",
-                              EdlConformStatus.Conforming => $"Conforming in EDL v{record.ConformVersion}",
-                              EdlConformStatus.Rejected => "Playback refused its conform",
-                              _ => "Not yet conformed - it is conformed when its first frame reaches the no edit zone",
-                          }),
             });
 
             if (to - from < 30) continue;
@@ -457,8 +448,6 @@ public partial class LiveEditWindow
     private static readonly Brush LevelFill = Frozen(new SolidColorBrush(Color.FromArgb(0x26, 0xF5, 0x9E, 0x0B)));
     private static readonly Brush PickedFill = Frozen(new SolidColorBrush(Color.FromArgb(0x30, 0x7D, 0xD3, 0xFC)));
 
-    private static readonly Brush AudioBlockFill = Frozen(new SolidColorBrush(Color.FromRgb(0x14, 0x2A, 0x1E)));
-    private static readonly Brush AudioBlockStroke = Frozen(new SolidColorBrush(Color.FromRgb(0x2F, 0x6B, 0x47)));
     private static readonly Brush PendingBlockFill = Frozen(new SolidColorBrush(Color.FromArgb(0x30, 0xF5, 0x9E, 0x0B)));
 
     /// <summary>The quietest level drawn above the centre line. Below this is drawn as a hairline.</summary>
@@ -489,129 +478,71 @@ public partial class LiveEditWindow
 
         if (width <= 1) return;
 
-        DrawIngestAudio(width, ViewStart, ViewSpan);
+        // The ingest media's sound is in its layer's band, under its picture.
+        DrawIngest(width, ViewStart, ViewSpan);
         DrawAudio(width, ViewStart, ViewSpan);
     }
+
+    /// <summary>
+    /// How strongly the sound is drawn in a block. Faint: picture and sound are one block, and the
+    /// waveform is there to read the level by, behind the name, not as a lane of its own.
+    /// </summary>
+    private const double SoundOpacity = 0.32;
 
     private static readonly Brush IngestWaveBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x7D, 0xD3, 0xFC)));
     private static readonly Brush IngestBlockFill = Frozen(new SolidColorBrush(Color.FromRgb(0x14, 0x22, 0x36)));
 
     /// <summary>
-    /// The ingest audio lane: each item's sound, as its own block with its own waveform, drawn at
-    /// the level it goes to air at. A video-only item has no sound here - what is heard under it is
-    /// the recording's, on the lane below.
+    /// An ingest item's sound: its waveform, inside the item's own block, drawn at the level it goes
+    /// to air at. A video-only item has none - what is heard under it is
+    /// the recording's.
     /// </summary>
-    private void DrawIngestAudio(double width, long start, long span)
+    private void DrawIngestSound(Overlay overlay, IngestPlan plan, long at, long end, double from, double to,
+                                 double top, double height, double width, long start, long span, long? airedTo)
     {
-        IngestAudioCanvas.Children.Clear();
+        if (to - from < 0.5) return;
 
-        double height = Math.Max(10, IngestAudioCanvas.ActualHeight);
-        if (height <= 10) return;
+        double mid = top + height / 2;
 
-        double mid = height / 2;
-        List<IngestItem> items = IngestItems();
-        long? airedTo = OnAirFrame();
-
-        double X(long rulerFrame) => (rulerFrame - start) / (double)span * width;
-
-        foreach (Overlay overlay in _overlays.Where(o => o.HasAudio))
+        if (_waves.TryGetValue(overlay.Path, out WavePeaks? peaks))
         {
-            IngestPlan plan = overlay.Plan!.Value;
-            long at = IngestTimeline.RulerStart(new IngestItem(overlay.Path, plan), items);
-            long end = at + overlay.Frames;
+            var wave = new StreamGeometry();
+            var aired = new StreamGeometry();
 
-            if (end < start || at > start + span) continue;
-
-            double from = Math.Max(0, X(at));
-            double to = Math.Min(width, X(end));
-            if (to - from < 0.5) continue;
-
-            bool chosen = ReferenceEquals(overlay, _selected) && _selectedSound;
-
-            IngestAudioCanvas.Children.Add(new Rectangle
+            using (StreamGeometryContext live = wave.Open())
+            using (StreamGeometryContext past = aired.Open())
             {
-                Width = Math.Max(1, to - from - 1),
-                Height = height - 2,
-                RadiusX = 3,
-                RadiusY = 3,
-                Fill = chosen ? PickedFill : IngestBlockFill,
-                Stroke = Brush(chosen ? "Tc" : "Accent"),
-                StrokeThickness = chosen ? 2 : 1,
-                Margin = new Thickness(from, 1, 0, 0),
-                ToolTip = $"{overlay.Name}  {Db(overlay.GainDb)}",
-            });
-
-            if (_waves.TryGetValue(overlay.Path, out WavePeaks? peaks))
-            {
-                var wave = new StreamGeometry();
-                var aired = new StreamGeometry();
-
-                using (StreamGeometryContext live = wave.Open())
-                using (StreamGeometryContext past = aired.Open())
+                for (double x = Math.Floor(from); x < to; x++)
                 {
-                    for (double x = Math.Floor(from); x < to; x++)
-                    {
-                        long f0 = Math.Max(at, start + (long)Math.Floor(x / width * span));
-                        long f1 = Math.Min(end, Math.Max(f0 + 1, start + (long)Math.Floor((x + 1) / width * span)));
-                        if (f1 <= f0) continue;
+                    long f0 = Math.Max(at, start + (long)Math.Floor(x / width * span));
+                    long f1 = Math.Min(end, Math.Max(f0 + 1, start + (long)Math.Floor((x + 1) / width * span)));
+                    if (f1 <= f0) continue;
 
-                        // Into the file, in seconds - faster than the ruler for a stretched item.
-                        double s0 = (f0 - at) * plan.Speed / _rate;
-                        double s1 = (f1 - at) * plan.Speed / _rate;
+                    // Into the file, in seconds - faster than the ruler for a stretched item.
+                    double s0 = (plan.SourceOffset + (f0 - at) * plan.Speed) / _rate;
+                    double s1 = (plan.SourceOffset + (f1 - at) * plan.Speed) / _rate;
 
-                        double h = Math.Max(0.5, Loudness(peaks.Max(s0, s1), overlay.GainDb) * (mid - 3));
+                    double h = Math.Max(0.5, Loudness(peaks.Max(s0, s1), overlay.GainDb) * (height / 2 - 2));
 
-                        StreamGeometryContext into = airedTo is { } air && f1 <= air ? past : live;
-                        into.BeginFigure(new Point(x + 0.5, mid - h), false, false);
-                        into.LineTo(new Point(x + 0.5, mid + h), true, false);
-                    }
+                    StreamGeometryContext into = airedTo is { } air && f1 <= air ? past : live;
+                    into.BeginFigure(new Point(x + 0.5, mid - h), false, false);
+                    into.LineTo(new Point(x + 0.5, mid + h), true, false);
                 }
-
-                wave.Freeze();
-                aired.Freeze();
-
-                IngestAudioCanvas.Children.Add(new Path { Data = aired, Stroke = WaveAiredBrush, StrokeThickness = 1, IsHitTestVisible = false });
-                IngestAudioCanvas.Children.Add(new Path { Data = wave, Stroke = IngestWaveBrush, StrokeThickness = 1, IsHitTestVisible = false });
-            }
-            else if (to - from >= 3)
-            {
-                // A master-quality export is gigabytes of DNxHD; its low-res copy (or an older
-                // export's preview copy) has the same sound in a few megabytes.
-                ReadWaveform(overlay.Path, RangeExport.PlayablePathFor(overlay.Path));
             }
 
-            if (to - from > 60)
-            {
-                var name = new TextBlock
-                {
-                    Text = $"{overlay.Name}   {Db(overlay.GainDb)}" +
-                           (plan.Tracks == IngestTracks.AudioOnly ? "   audio only" : ""),
-                    Foreground = Brush(overlay.GainDb == 0 ? "Text" : "Warn"),
-                    FontSize = 9.5,
-                    FontFamily = Mono,
-                    MaxWidth = Math.Max(20, to - from - 8),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    IsHitTestVisible = false,
-                };
+            wave.Freeze();
+            aired.Freeze();
 
-                Canvas.SetLeft(name, from + 5);
-                Canvas.SetTop(name, 3);
-                IngestAudioCanvas.Children.Add(name);
-            }
+            IngestCanvas.Children.Add(new Path { Data = aired, Stroke = WaveAiredBrush, StrokeThickness = 1, Opacity = SoundOpacity, IsHitTestVisible = false });
+            IngestCanvas.Children.Add(new Path { Data = wave, Stroke = IngestWaveBrush, StrokeThickness = 1, Opacity = SoundOpacity, IsHitTestVisible = false });
+        }
+        else if (to - from >= 3)
+        {
+            // A master-quality export is gigabytes of DNxHD; its low-res copy (or an older
+            // export's preview copy) has the same sound in a few megabytes.
+            ReadWaveform(overlay.Path, RangeExport.PlayablePathFor(overlay.Path));
         }
 
-        var label = new TextBlock
-        {
-            Text = "INGEST AUDIO",
-            Foreground = Brush("Accent"),
-            FontFamily = Mono,
-            FontSize = 9.5,
-            IsHitTestVisible = false,
-        };
-
-        Canvas.SetLeft(label, 4);
-        Canvas.SetTop(label, height - 14);
-        IngestAudioCanvas.Children.Add(label);
     }
 
     private void DrawAudio(double width, long start, long span)
@@ -635,10 +566,6 @@ public partial class LiveEditWindow
         var aired = new StreamGeometry();
         var unplayed = new StreamGeometry();
 
-        // One block for each run of the recording, not one for each file: the files are how it is
-        // stored, not how it is worked on. The part still being recorded is a block of its own.
-        var blocks = new List<(double From, double To, bool Pending, int Tracks)>();
-
         using (StreamGeometryContext live = wave.Open())
         using (StreamGeometryContext past = aired.Open())
         using (StreamGeometryContext off = unplayed.Open())
@@ -656,12 +583,6 @@ public partial class LiveEditWindow
                     if (to - from < 0.5) continue;
 
                     int tracks = TracksOf(placed);
-
-                    if (blocks.Count > 0 && blocks[^1] is var run && run.Pending == placed.Pending &&
-                        run.Tracks == tracks && from <= run.To + 1.5)
-                        blocks[^1] = run with { To = Math.Max(run.To, to) };
-                    else
-                        blocks.Add((from, to, placed.Pending, tracks));
 
                     WavePeaks[] peaks;
 
@@ -720,27 +641,8 @@ public partial class LiveEditWindow
             }
         }
 
-        // Under the waveform, so drawn first.
-        int at = 0;
-
-        foreach (var block in blocks)
-        {
-            if (block.To - block.From < 3) continue;
-
-            for (int lane = 0; lane < block.Tracks; lane++)
-                AudioCanvas.Children.Insert(at++, new Rectangle
-                {
-                    Width = Math.Max(1, block.To - block.From - 1),
-                    Height = Math.Max(1, laneHeight - 2),
-                    RadiusX = 3,
-                    RadiusY = 3,
-                    Fill = block.Pending ? PendingBlockFill : AudioBlockFill,
-                    Stroke = block.Pending ? Brush("Warn") : AudioBlockStroke,
-                    StrokeThickness = 1,
-                    Margin = new Thickness(block.From, lane * laneHeight + 1, 0, 0),
-                    IsHitTestVisible = false,
-                });
-        }
+        // No block of its own: the sound is drawn inside the capture media's blocks, which the
+        // segments lane draws down through this row - picture and sound are one block.
 
         wave.Freeze();
         aired.Freeze();
@@ -798,12 +700,12 @@ public partial class LiveEditWindow
                 });
         }
 
-        AudioCanvas.Children.Add(new Path { Data = unplayed, Stroke = WaveOffBrush, StrokeThickness = 1, IsHitTestVisible = false });
-        AudioCanvas.Children.Add(new Path { Data = aired, Stroke = WaveAiredBrush, StrokeThickness = 1, IsHitTestVisible = false });
-        AudioCanvas.Children.Add(new Path { Data = wave, Stroke = WaveBrush, StrokeThickness = 1, IsHitTestVisible = false });
+        AudioCanvas.Children.Add(new Path { Data = unplayed, Stroke = WaveOffBrush, StrokeThickness = 1, Opacity = SoundOpacity, IsHitTestVisible = false });
+        AudioCanvas.Children.Add(new Path { Data = aired, Stroke = WaveAiredBrush, StrokeThickness = 1, Opacity = SoundOpacity, IsHitTestVisible = false });
+        AudioCanvas.Children.Add(new Path { Data = wave, Stroke = WaveBrush, StrokeThickness = 1, Opacity = SoundOpacity, IsHitTestVisible = false });
 
-        GreyCovered(AudioCanvas, width, start, span, height, sound: true);
-        DrawBlanks(AudioCanvas, width, start, span, height, sound: true);
+        // What an ingest item or a deleted scene covers is shaded by the capture media's own lane,
+        // under this one: the block is one, picture and sound.
 
         // The cuts: a thin line through the lane, like a razor cut in an editor.
         foreach (long cut in _audioCuts)
@@ -823,22 +725,6 @@ public partial class LiveEditWindow
         }
 
         DrawTracks(width, height, start, span);
-
-        // With several lanes, each has its own name.
-        if (lanes > 1) return;
-
-        var label = new TextBlock
-        {
-            Text = "AUDIO",
-            Foreground = Brush("Ok"),
-            FontFamily = Mono,
-            FontSize = 9.5,
-            IsHitTestVisible = false,
-        };
-
-        Canvas.SetLeft(label, 4);
-        Canvas.SetTop(label, 2);
-        AudioCanvas.Children.Add(label);
     }
 
     /// <summary>

@@ -153,6 +153,27 @@ public sealed class GraphicsTests
         return air;
     }
 
+    [Fact]
+    public void An_items_own_opacity_is_multiplied_into_its_fades()
+    {
+        // Half see-through, fading in over 10 frames: half way up the fade it is a quarter.
+        GraphicSpan span = Span("logo", 0, 100, fadeIn: 10) with { Opacity = 0.5 };
+
+        GraphicShowing steady = Assert.Single(Graphics.At([span], GraphicPosition.Recording(50)));
+        Assert.Equal(0.5, steady.Opacity, 3);
+
+        GraphicShowing fading = Assert.Single(Graphics.At([span], GraphicPosition.Recording(4)));
+        Assert.Equal(0.5 * 4.5 / 10, fading.Opacity, 3);
+    }
+
+    [Fact]
+    public void An_item_at_no_opacity_shows_nothing()
+    {
+        GraphicSpan span = Span("logo", 0, 100) with { Opacity = 0 };
+
+        Assert.Empty(Graphics.At([span], GraphicPosition.Recording(50)));
+    }
+
     private static EdlRevision Revision(long version, params GraphicSpan[] graphics) =>
         new(version, Guid.NewGuid().ToString("N"), EdlSubmissionKind.Update, Array.Empty<LiveCue>(),
             Array.Empty<AudioEdit>(), DateTime.UtcNow, Array.Empty<string>(), graphics);

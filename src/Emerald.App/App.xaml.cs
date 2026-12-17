@@ -389,7 +389,7 @@ public partial class App : Application
         {
             "--edl" => Existing<EdlWindow>() ?? new EdlWindow(Settings),
             "--ingest" => Existing<IngestControllerWindow>() ?? new IngestControllerWindow(Settings),
-            "--monitor" => Existing<MonitorWindow>() ?? new MonitorWindow(Settings),
+            "--monitor" => Windows.OfType<MonitorWindow>().FirstOrDefault(w => !w.IsLogsOnly) ?? new MonitorWindow(Settings),
             _ => new ShellWindow(),
         };
 

@@ -273,4 +273,146 @@ public sealed class IngestPlacementTests
         Assert.Contains("moves", said);
         Assert.Contains("500", said);
     }
+
+    // ------------------------------------------------------------------ dragged on the timeline
+
+    private static IngestPlan Overlay(long ingest, long at)
+    {
+        Assert.True(IngestPlacement.TryPlan(IngestMode.Overlay, ingest, at, null, null, out IngestPlan plan, out string? problem), problem);
+        return plan;
+    }
+
+    [Fact]
+    public void Moved_without_a_new_length_only_its_start_changes()
+    {
+        IngestPlan before = Overlay(250, 1000);
+
+        IngestPlan after = IngestPlacement.Retimed(before, 1300, 250);
+
+        Assert.Equal(before with { StartFrame = 1300 }, after);
+        Assert.Equal(IngestMode.Overlay, after.Mode);
+    }
+
+    [Fact]
+    public void Stretched_longer_it_becomes_a_fit_to_fill_slowed_down()
+    {
+        IngestPlan after = IngestPlacement.Retimed(Overlay(250, 1000), 1000, 500);
+
+        Assert.Equal(IngestMode.FitToFill, after.Mode);
+        Assert.Equal(500, after.Frames);
+        Assert.Equal(500, after.Covers);
+        Assert.Equal(0.5, after.Speed, 6);
+        Assert.Equal(0, after.ShiftsAfterBy);
+    }
+
+    [Fact]
+    public void Shortened_it_is_sped_up_and_still_plays_all_the_media_it_did()
+    {
+        IngestPlan after = IngestPlacement.Retimed(Overlay(250, 1000), 1100, 125);
+
+        Assert.Equal(1100, after.StartFrame);
+        Assert.Equal(2.0, after.Speed, 6);
+        Assert.Equal(250, after.Frames * after.Speed, 6);
+    }
+
+    [Fact]
+    public void Stretched_again_a_fit_to_fill_keeps_the_same_media()
+    {
+        IngestPlan once = IngestPlacement.Retimed(Overlay(250, 1000), 1000, 500);
+        IngestPlan twice = IngestPlacement.Retimed(once, 1000, 200);
+
+        Assert.Equal(250, twice.Frames * twice.Speed, 6);
+    }
+
+    [Fact]
+    public void A_stretched_insert_stays_an_insert_and_grows_the_delay_by_its_new_length()
+    {
+        Assert.True(IngestPlacement.TryPlan(IngestMode.Insert, 250, 1000, null, null, out IngestPlan insert, out _));
+
+        IngestPlan after = IngestPlacement.Retimed(insert, 1000, 300);
+
+        Assert.Equal(IngestMode.Insert, after.Mode);
+        Assert.Equal(300, after.ShiftsAfterBy);
+        Assert.Equal(300, after.Covers);
+        Assert.Equal(250.0 / 300, after.Speed, 6);
+    }
+
+    [Fact]
+    public void The_tracks_going_out_are_kept_when_stretched()
+    {
+        Assert.True(IngestPlacement.TryPlan(IngestMode.Overlay, 250, 1000, null, null, out IngestPlan plan, out _,
+                                            IngestTracks.VideoOnly));
+
+        Assert.Equal(IngestTracks.VideoOnly, IngestPlacement.Retimed(plan, 1000, 400).Tracks);
+    }
+
+    // ------------------------------------------------------------------ laid on top of another
+
+    [Fact]
+    public void Laid_over_an_overlay_it_hides_that_much_of_it_and_the_rest_plays_on_from_further_in()
+    {
+        var under = new IngestPlan(IngestMode.Overlay, 1000, 300, 300, 1, 0);
+        var dropped = new IngestPlan(IngestMode.Overlay, 0, 50, 50, 1, 0);
+
+        var pieces = IngestPlacement.LayOver(under, 100, dropped);
+
+        Assert.Equal(3, pieces.Count);
+        Assert.Equal((under with { Frames = 100, Covers = 100 }, false), pieces[0]);
+        Assert.Equal((dropped with { StartFrame = 1100 }, true), pieces[1]);
+        Assert.Equal((under with { StartFrame = 1150, Frames = 150, Covers = 150, SourceOffset = 150 }, false), pieces[2]);
+    }
+
+    [Fact]
+    public void Inserted_into_an_insert_it_splits_it_and_the_whole_grows_by_its_length()
+    {
+        var under = new IngestPlan(IngestMode.Insert, 1000, 300, 300, 1, 300);
+        var dropped = new IngestPlan(IngestMode.Insert, 0, 50, 50, 1, 50);
+
+        var pieces = IngestPlacement.LayOver(under, 100, dropped);
+
+        Assert.Equal(new[] { 100L, 50L, 200L }, pieces.Select(p => p.Plan.Frames));
+        Assert.All(pieces, p => Assert.Equal(1000, p.Plan.StartFrame));
+        Assert.All(pieces, p => Assert.Equal(IngestMode.Insert, p.Plan.Mode));
+        Assert.Equal(100, pieces[2].Plan.SourceOffset);
+        Assert.Equal(350, pieces.Sum(p => p.Plan.ShiftsAfterBy));
+    }
+
+    [Fact]
+    public void Laid_over_an_insert_it_is_an_insert_as_far_as_the_insert_ran_and_the_length_is_kept()
+    {
+        var under = new IngestPlan(IngestMode.Insert, 1000, 300, 300, 1, 300);
+        var dropped = new IngestPlan(IngestMode.Overlay, 0, 50, 50, 1, 0);
+
+        var pieces = IngestPlacement.LayOver(under, 100, dropped);
+
+        Assert.Equal(new[] { 100L, 50L, 150L }, pieces.Select(p => p.Plan.Frames));
+        Assert.All(pieces, p => Assert.Equal(IngestMode.Insert, p.Plan.Mode));
+        Assert.True(pieces[1].Dropped);
+        Assert.Equal(150, pieces[2].Plan.SourceOffset);
+        Assert.Equal(300, pieces.Sum(p => p.Plan.ShiftsAfterBy));
+    }
+
+    [Fact]
+    public void Laid_over_the_end_of_an_insert_what_runs_past_it_covers_the_recording()
+    {
+        var under = new IngestPlan(IngestMode.Insert, 1000, 300, 300, 1, 300);
+        var dropped = new IngestPlan(IngestMode.Overlay, 0, 100, 100, 1, 0);
+
+        var pieces = IngestPlacement.LayOver(under, 250, dropped);
+
+        Assert.Equal(3, pieces.Count);
+        Assert.Equal((IngestMode.Insert, 250L), (pieces[0].Plan.Mode, pieces[0].Plan.Frames));
+        Assert.Equal((IngestMode.Insert, 50L), (pieces[1].Plan.Mode, pieces[1].Plan.Frames));
+        Assert.Equal((IngestMode.Overlay, 50L, 50L), (pieces[2].Plan.Mode, pieces[2].Plan.Frames, pieces[2].Plan.SourceOffset));
+        Assert.Equal(1000, pieces[2].Plan.StartFrame);
+        Assert.Equal(300, pieces.Sum(p => p.Plan.ShiftsAfterBy));
+    }
+
+    [Fact]
+    public void Retimed_keeps_where_in_its_file_an_item_starts()
+    {
+        var rest = new IngestPlan(IngestMode.Overlay, 1000, 100, 100, 1, 0, SourceOffset: 40);
+
+        Assert.Equal(40, IngestPlacement.Retimed(rest, 1000, 200).SourceOffset);
+    }
 }

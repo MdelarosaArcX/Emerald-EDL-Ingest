@@ -103,8 +103,83 @@ public sealed class RangeExportWritesTests
         catch (Exception) { return ""; }
     }
 
-    /// <summary>A silent colour clip of a given length, which stands in for a captured segment.</summary>
-    private static bool MakeSegment(string ffmpeg, string path, int seconds, string colour)
+    /// <summary>How many video frames a file holds, counted with ffprobe; -1 when it cannot be read.</summary>
+    private static long FrameCount(string ffmpeg, string path)
+    {
+        string probe = Path.Combine(Path.GetDirectoryName(ffmpeg) ?? "", "ffprobe.exe");
+
+        // ffmpeg found on the PATH: its ffprobe is there too.
+        if (!File.Exists(probe)) probe = "ffprobe";
+
+        try
+        {
+            using Process? p = Process.Start(new ProcessStartInfo(probe)
+            {
+                Arguments = $"-v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets " +
+                            $"-of csv=p=0 \"{path}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+            });
+
+            if (p is null) return -1;
+
+            string got = p.StandardOutput.ReadToEnd().Trim();
+            p.WaitForExit();
+
+            return long.TryParse(got, out long n) ? n : -1;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    [Fact]
+    public void A_range_with_a_deleted_scene_inside_is_cut_as_two_runs_and_joined()
+    {
+        string? ffmpeg = Ffmpeg();
+
+        if (ffmpeg is null) return;   // nothing to export with; see the note on the class
+
+        string store = Path.Combine(Path.GetTempPath(), $"emerald-export-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(store);
+
+            // DNxHD in .mov, as the masters are: every frame a keyframe, so a stream copy is exact
+            // to the frame. (The H.264 proxies' cuts start on a keyframe; see CutRun.)
+            string a = Path.Combine(store, "seg1.mov");
+            string b = Path.Combine(store, "seg2.mov");
+
+            Assert.True(MakeSegment(ffmpeg!, a, 4, "navy", master: true), "could not make the first segment");
+            Assert.True(MakeSegment(ffmpeg!, b, 4, "maroon", master: true), "could not make the second segment");
+
+            // The first run: a from frame 25 for 50 frames. Then the recording jumps - a deleted
+            // scene - to b's frame 50 for 25.
+            var parts = new[] { new RangePart(a, 25, 50), new RangePart(b, 50, 25) };
+            string folder = IngestLibrary.FolderFor(Path.Combine(store, "ingest"), "2026-11-21_10-00-00");
+
+            ExportResult result = RangeExport.Write(ffmpeg!, folder, "two-runs", "", parts, 25, "mov",
+                                                    runStarts: new[] { 1 });
+
+            Assert.True(result.Ok, result.Problem);
+
+            long frames = FrameCount(ffmpeg!, result.Path);
+            if (frames >= 0) Assert.Equal(75, frames);
+
+            // No run files left behind beside it.
+            Assert.Empty(Directory.EnumerateFiles(IngestLibrary.HighOf(folder), ".two-runs*"));
+        }
+        finally
+        {
+            try { Directory.Delete(store, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>
+    /// A silent colour clip of a given length, which stands in for a captured segment: H.264 like
+    /// a proxy, or with <paramref name="master"/> DNxHD at 1080 like a master.
+    /// </summary>
+    private static bool MakeSegment(string ffmpeg, string path, int seconds, string colour, bool master = false)
     {
         var info = new ProcessStartInfo(ffmpeg)
         {
@@ -113,14 +188,16 @@ public sealed class RangeExportWritesTests
             RedirectStandardError = true,
         };
 
+        string[] video = master
+            ? ["-c:v", "dnxhd", "-b:v", "120M", "-pix_fmt", "yuv422p"]
+            : ["-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p"];
+
         foreach (string a in new[]
                  {
                      "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                     "-f", "lavfi", "-i", $"color=c={colour}:s=320x180:r=25:d={seconds}",
+                     "-f", "lavfi", "-i", $"color=c={colour}:s={(master ? "1920x1080" : "320x180")}:r=25:d={seconds}",
                      "-f", "lavfi", "-i", $"anullsrc=r=48000:cl=stereo:d={seconds}",
-                     "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p",
-                     "-c:a", "aac", "-shortest", path,
-                 })
+                 }.Concat(video).Concat(new[] { "-c:a", "aac", "-shortest", path }))
             info.ArgumentList.Add(a);
 
         using Process? p = Process.Start(info);

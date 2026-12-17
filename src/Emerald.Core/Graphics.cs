@@ -24,6 +24,7 @@ namespace Emerald.Core;
 /// there - see <see cref="LiveXml"/>. Its place and look are the XML tab's, not its own, so
 /// <paramref name="Path"/> is empty and <paramref name="X"/> to <paramref name="Height"/> are unused.
 /// </param>
+/// <param name="Opacity">How see-through the whole item is, 0 to 1, on top of its fades: 1 is as the picture is.</param>
 public sealed record GraphicItem(
     string Id,
     string Path,
@@ -37,7 +38,8 @@ public sealed record GraphicItem(
     long FadeOutFrames = 0,
     int Layer = 0,
     GraphicText? Text = null,
-    bool Xml = false)
+    bool Xml = false,
+    double Opacity = 1)
 {
     public long EndFrame => StartFrame + Frames;
 
@@ -97,6 +99,7 @@ public sealed record GraphicText(
 /// An XML item: the picture, its place and its size are <see cref="LiveXml.Picture"/> as it is on
 /// each frame, not <paramref name="Path"/> and the box here.
 /// </param>
+/// <param name="Opacity">The item's own opacity, 0 to 1, multiplied into its fades.</param>
 public sealed record GraphicSpan(
     string Id,
     string Path,
@@ -113,7 +116,8 @@ public sealed record GraphicSpan(
     int Y,
     int Width,
     int Height,
-    bool Live = false);
+    bool Live = false,
+    double Opacity = 1);
 
 /// <summary>
 /// Where air is, as graphics are matched to it: in an ingest item's picture (<see cref="CueId"/>
@@ -193,7 +197,7 @@ public static class Graphics
             if (position < span.From || position >= span.To) continue;
 
             long imageFrame = span.ImageOffset + (long)Math.Floor((position - span.From) / Math.Max(0.0001, span.Step));
-            double opacity = Opacity(imageFrame, span.ImageFrames, span.FadeIn, span.FadeOut);
+            double opacity = Opacity(imageFrame, span.ImageFrames, span.FadeIn, span.FadeOut) * Math.Clamp(span.Opacity, 0, 1);
 
             if (opacity > 0) showing.Add(new GraphicShowing(span, imageFrame, opacity));
         }

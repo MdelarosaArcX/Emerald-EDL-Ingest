@@ -398,11 +398,60 @@ public sealed class DelayLine : IDelayLine, IDisposable
             long ring = Math.Max(0, SlotCount - GuardFramesFor(FrameRate));
 
             if (_ramSlots <= 0 || _ramSlots >= SlotCount) return ring;
-            if (!OverflowReady) return MemoryRoomFrames;
 
-            // What is kept raw, and as much again as memory could hold compressed just now.
-            return Math.Min(ring, MemoryRoomFrames + _overflow!.RoomFrames);
+            // A line not made to grow - opened without ffmpeg, as the ready line is - keeps to memory.
+            if (_overflow is null) return MemoryRoomFrames;
+
+            // What is kept raw; as much again as memory could hold compressed just now; and past that,
+            // the ring's own file on disk, as far as the volume has room - what is already out there
+            // and still wanted, and what is free. So inserts are limited by the disk, not by memory.
+            long written = Volatile.Read(ref _written);
+            long beyond = 0;
+
+            // Not KeepFloor: what a line keeps may itself be worked out from its room.
+            lock (_holdsLock)
+                foreach (DelayHold hold in _holds)
+                    beyond = Math.Max(beyond, written - _ramSlots - Math.Max(0, hold.At));
+
+            long compressed = OverflowReady ? _overflow!.HeldFrames : 0;
+            long room = MemoryRoomFrames + (OverflowReady ? _overflow!.RoomFrames : 0) +
+                        Math.Max(0, beyond - compressed) + DiskFreeFrames();
+
+            return Math.Min(ring, room);
         }
+    }
+
+    private long _diskFreeAt;
+    private long _diskFreeFrames;
+
+    /// <summary>
+    /// Frames more the ring's volume could take, leaving the same few gigabytes the line asks to
+    /// be free when it opens. Asked of the volume every two seconds at most; 0 when it cannot be,
+    /// or the file cannot be written.
+    /// </summary>
+    private long DiskFreeFrames()
+    {
+        if (Volatile.Read(ref _fileWritesBroken) != 0) return 0;
+
+        long now = Environment.TickCount64;
+        if (now - Volatile.Read(ref _diskFreeAt) < 2000) return Volatile.Read(ref _diskFreeFrames);
+
+        long frames = 0;
+
+        try
+        {
+            string? root = System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(Path));
+            long free = root is { Length: > 0 } ? new DriveInfo(root).AvailableFreeSpace : 0;
+            frames = Math.Max(0, free - SpillRoomBytes) / Math.Max(1, _stride);
+        }
+        catch
+        {
+            frames = 0;
+        }
+
+        Volatile.Write(ref _diskFreeFrames, frames);
+        Volatile.Write(ref _diskFreeAt, now);
+        return frames;
     }
 
     /// <summary>Memory to ask for so that a delay of this much is held with nothing to spare: the delay and the guard.</summary>
@@ -518,10 +567,12 @@ public sealed class DelayLine : IDelayLine, IDisposable
 
                         take = seq >= KeepFloor(Volatile.Read(ref _written));
 
-                        if (take && !OverflowReady)
+                        if (take && (!OverflowReady || _overflow!.Full))
                         {
+                            // No compressing, or no memory left to compress into: the frame goes to
+                            // the ring's file on disk, raw, and is read back from there.
+                            SpillOne(seq);
                             take = false;
-                            lose = true;
                         }
                         else if (take)
                         {
@@ -792,7 +843,7 @@ public sealed class DelayLine : IDelayLine, IDisposable
             held.Dispose();
         }
 
-        DelayLine line = Open(folder, format, delay, headroom, TimeSpan.Zero, TimeSpan.Zero, direct: true);
+        DelayLine line = OpenOnDisk(folder, format, delay, headroom);
 
         if (memory > TimeSpan.Zero)
             ActivityLog.Shared.Warn(LogSource.TidalLock,
@@ -802,6 +853,26 @@ public sealed class DelayLine : IDelayLine, IDisposable
                 @event: "delay.ondisk", file: line.Path);
 
         return line;
+    }
+
+    /// <summary>
+    /// A line on disk with as much of <paramref name="headroom"/> as the disk has room for: the room
+    /// asked for is no limit (see LiveAir.UnlimitedInsertRoom), so a disk that cannot take it all takes
+    /// half, and so on, down to none. Only the delay itself has to fit.
+    /// </summary>
+    private static DelayLine OpenOnDisk(string folder, CaptureFormat format, TimeSpan delay, TimeSpan headroom)
+    {
+        for (TimeSpan room = headroom; ; room = room > TimeSpan.FromMinutes(1) ? room / 2 : TimeSpan.Zero)
+        {
+            try
+            {
+                return Open(folder, format, delay, room, TimeSpan.Zero, TimeSpan.Zero, direct: true);
+            }
+            catch (DelayLineException) when (room > TimeSpan.Zero)
+            {
+                // Not that much room on the disk: try less.
+            }
+        }
     }
 
     /// <summary>Free bytes on the folder's drive, or -1 when it cannot be read.</summary>
@@ -2028,7 +2099,15 @@ public sealed class DelayLine : IDelayLine, IDisposable
         }
 
         if (_overflow is { } overflow)
-            return sequence < OldestHeld ? DelayReadResult.Lapped : overflow.TryRead(sequence, into);
+        {
+            if (sequence < OldestHeld) return DelayReadResult.Lapped;
+
+            // Written to disk when memory for compressing ran out.
+            if (Interlocked.Read(ref _spilled) > 0 && CopySlot(SlotAt(sequence), sequence, into) == DelayReadResult.Ok)
+                return DelayReadResult.Ok;
+
+            return overflow.TryRead(sequence, into);
+        }
 
         return CopySlot(SlotAt(sequence), sequence, into);
     }
@@ -2326,7 +2405,9 @@ public sealed class DelayLine : IDelayLine, IDisposable
         {
             if (sequence < Volatile.Read(ref _written) - _ramSlots + (long)Math.Max(1, FrameRate) * SpillLeadSeconds)
                 overflow.Want(sequence);
-            return;
+
+            // Frames on disk as well as compressed: read ahead off the disk too.
+            if (Interlocked.Read(ref _spilled) == 0) return;
         }
 
         // In RAM: nothing to bring in.
@@ -2426,7 +2507,11 @@ public sealed class DelayLine : IDelayLine, IDisposable
             if (inMemory >= 0) return inMemory;
         }
 
-        if (_overflow is { } overflow) return overflow.RecordingFrameAt(sequence);
+        if (_overflow is { } overflow)
+        {
+            long compressed = overflow.RecordingFrameAt(sequence);
+            if (compressed >= 0 || Interlocked.Read(ref _spilled) == 0) return compressed;
+        }
 
         if (sequence < Volatile.Read(ref _releasedThrough)) return -1;
         return RecordingFrameIn(SlotAt(sequence), sequence);

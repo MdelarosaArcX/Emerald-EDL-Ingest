@@ -36,6 +36,76 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- The ruler's right-click menu, drawn like the Windows 11 desktop's: a rounded dark card
+             with a soft shadow, an icon and a name on each row, and a rounded highlight under the
+             pointer. A row that cannot be used now is greyed out. -->
+        <Style x:Key="DesktopMenu" TargetType="ContextMenu">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Margin="10" Padding="4" CornerRadius="8" MinWidth="230"
+                                Background="#2C2C2C" BorderBrush="#454545" BorderThickness="1">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270"
+                                                  Opacity="0.45" Color="Black"/>
+                            </Border.Effect>
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DesktopMenuItem" TargetType="MenuItem">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Foreground" Value="#F2F2F2"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="row" Height="34" CornerRadius="4" Padding="10,0" Background="Transparent">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="28"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter x:Name="icon" ContentSource="Icon" VerticalAlignment="Center"
+                                                  HorizontalAlignment="Left"/>
+                                <ContentPresenter Grid.Column="1" ContentSource="Header" VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True"/>
+                                <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}" Margin="24,0,0,0"
+                                           VerticalAlignment="Center" FontSize="12" Foreground="#9A9A9A"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="row" Property="Background" Value="#3D3D3D"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#6B6B6B"/>
+                                <Setter TargetName="icon" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DesktopMenuSeparator" TargetType="Separator">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Margin="4,4" Background="#454545"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid Margin="18">
@@ -54,7 +124,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition x:Name="TimelineRow" Height="286"/>
+            <RowDefinition x:Name="TimelineRow" Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- In the spacer column, filling it, so the whole gap between the two is the handle
@@ -361,9 +431,19 @@
                         <local:ScrubBox x:Name="GraphicFadeOut" Grid.Column="3" Minimum="0" Maximum="10" Step="0.1" Decimals="1" ValueChanged="GraphicProp_Changed"/>
                     </Grid>
 
+                    <TextBlock Text="OPACITY (%)" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                    <local:ScrubBox x:Name="GraphicOpacity" Minimum="0" Maximum="100" Margin="0,0,0,10"
+                                    ValueChanged="GraphicProp_Changed"
+                                    ToolTip="How solid the graphic is: 100 as the picture is, 50 half see-through, 0 invisible. On top of its fades."/>
+
                     <TextBlock Text="TIMING" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
                     <TextBlock x:Name="GraphicTiming" Foreground="{StaticResource Text}" FontFamily="Consolas"
                                FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                    <Button x:Name="GraphicSavePresetButton" Content="Save as this picture's template"
+                            Style="{StaticResource GhostButton}" Height="24" Margin="0,0,0,6"
+                            Click="GraphicSavePreset_Click"
+                            ToolTip="From now on this picture goes on at this size, place, opacity and fades when it is dropped"/>
 
                     <Button Content="Remove" Style="{StaticResource GhostButton}" Height="24"
                             Foreground="{StaticResource Bad}" Click="GraphicRemove_Click"
@@ -396,6 +476,55 @@
                         Background="#101419" BorderBrush="{StaticResource Line}"
                         BorderThickness="1" CornerRadius="5">
                     <Grid>
+                    <!-- What the monitor shows follows the tab: the player for Capture and Ingest
+                         Media, the selected picture for Graphics, the XML text for XML Feed. -->
+                    <Grid x:Name="MonitorPicture" Visibility="Collapsed" Cursor="Hand" Background="Transparent"
+                          MouseLeftButtonUp="MonitorPicture_Click"
+                          ToolTip="Click to see the picture large">
+                        <!-- A checker under the picture, so its see-through parts read as see-through. -->
+                        <Border Margin="1" CornerRadius="4">
+                            <Border.Background>
+                                <DrawingBrush TileMode="Tile" Viewport="0,0,16,16" ViewportUnits="Absolute">
+                                    <DrawingBrush.Drawing>
+                                        <GeometryDrawing Brush="#1A1F27">
+                                            <GeometryDrawing.Geometry>
+                                                <GeometryGroup>
+                                                    <RectangleGeometry Rect="0,0,8,8"/>
+                                                    <RectangleGeometry Rect="8,8,8,8"/>
+                                                </GeometryGroup>
+                                            </GeometryDrawing.Geometry>
+                                        </GeometryDrawing>
+                                    </DrawingBrush.Drawing>
+                                </DrawingBrush>
+                            </Border.Background>
+                        </Border>
+                        <Image x:Name="MonitorImage" Stretch="Uniform" Margin="8,8,8,30"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <TextBlock x:Name="MonitorPictureHint" Text="select a picture to see it"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   Foreground="{StaticResource Muted}" FontSize="11.5"/>
+                        <Border VerticalAlignment="Bottom" Background="#C0101419" Padding="8,5">
+                            <TextBlock x:Name="MonitorPictureCaption" FontFamily="Consolas" FontSize="9.5"
+                                       Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+                        </Border>
+                    </Grid>
+
+                    <Grid x:Name="MonitorXml" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Border Background="#C0101419" Padding="10,6" CornerRadius="4,4,0,0">
+                            <TextBlock x:Name="MonitorXmlTitle" FontFamily="Consolas" FontSize="10"
+                                       Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+                        </Border>
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="12,8,12,10">
+                            <TextBlock x:Name="MonitorXmlText" Foreground="{StaticResource Text}" FontSize="15"
+                                       TextWrapping="Wrap"/>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <Grid x:Name="MonitorPlayer">
                         <MediaElement x:Name="Monitor" LoadedBehavior="Manual" UnloadedBehavior="Stop"
                                       Stretch="Uniform" Margin="1" ScrubbingEnabled="True"
                                       MediaOpened="Monitor_Opened" MediaEnded="Monitor_Ended"
@@ -464,6 +593,7 @@
                             </StackPanel>
                           </StackPanel>
                         </Border>
+                    </Grid>
                     </Grid>
                 </Border>
 
@@ -689,7 +819,31 @@
                              ToolTip="Click to preview. Set a mark in on the timeline, then drag here onto it to place the clip there">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <StackPanel>
+                                <Grid>
+                                <!-- Moves the clip into the favourites folder. Hidden inside the favourites. -->
+                                <Button HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        Width="26" Height="26" Padding="0" Cursor="Hand"
+                                        Background="Transparent" BorderThickness="0"
+                                        Foreground="#E8B84A" FontSize="15" Content="&#x2606;"
+                                        Visibility="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                        Click="IngestFavorite_Click">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Back" Background="Transparent" CornerRadius="4">
+                                                <TextBlock Text="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                                           FontSize="{TemplateBinding FontSize}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Back" Property="Background" Value="#33E8B84A"/>
+                                                    <Setter Property="Content" Value="&#x2605;"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+                                <StackPanel Margin="0,0,30,0">
                                     <TextBlock Text="{Binding DisplayName}" FontSize="12"
                                                TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Foreground="{StaticResource Muted}" FontSize="10.5"
@@ -701,6 +855,7 @@
                                         <Run Text="{Binding FormatText, Mode=OneWay}"/>
                                     </TextBlock>
                                 </StackPanel>
+                                </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
@@ -712,13 +867,21 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <TextBlock x:Name="GraphicsHint" Style="{StaticResource Hint}" Margin="14,0,14,8" TextWrapping="Wrap"
-                               Text="Import PNG or GIF pictures, then drag one onto the big screen."/>
+                    <DockPanel Margin="14,0,14,8">
+                        <CheckBox x:Name="GraphicsShowHidden" DockPanel.Dock="Right" Content="Show hidden" FontSize="10.5"
+                                  Foreground="{StaticResource Muted}" VerticalAlignment="Top" Margin="8,0,0,0"
+                                  Click="GraphicsShowHidden_Changed"
+                                  ToolTip="List the pictures that were hidden as well"/>
+                        <TextBlock x:Name="GraphicsHint" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                                   Text="Import PNG or GIF pictures, then drag one onto the big screen."/>
+                    </DockPanel>
                     <ListBox x:Name="GraphicsList" Grid.Row="1" Background="Transparent" BorderThickness="0"
                              Margin="6,0,6,0" Foreground="{StaticResource Text}"
                              ItemContainerStyle="{StaticResource MediaRow}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             SelectionChanged="GraphicsList_SelectionChanged"
                              PreviewMouseLeftButtonDown="GraphicsList_MouseDown"
                              PreviewMouseMove="GraphicsList_MouseMove"
                              ToolTip="Drag a picture onto the big screen to put it on the timeline at the playhead">
@@ -735,12 +898,61 @@
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource Muted}" FontSize="10.5" Margin="0,3,0,0"/>
+                                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource Muted}" FontSize="10.5" Margin="0,3,0,0"
+                                                   TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
+
+                    <!-- The selected picture's template: the size and opacity it goes on at when
+                         dropped, saved as they are changed. Hide or delete it here too. -->
+                    <Border x:Name="GraphicsLibraryEditor" Grid.Row="2" Visibility="Collapsed" Margin="14,6,14,10"
+                            Padding="10,8" CornerRadius="4" Background="#1F242D"
+                            BorderBrush="{StaticResource Line}" BorderThickness="1">
+                        <StackPanel>
+                            <TextBlock x:Name="LibraryName" Foreground="{StaticResource Text}" FontSize="12"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="LibraryInfo" Foreground="{StaticResource Muted}" FontSize="10.5"
+                                       TextWrapping="Wrap" Margin="0,2,0,8"/>
+
+                            <TextBlock Text="GOES ON AT" Style="{StaticResource Hint}" Margin="0,0,0,4"/>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="18"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="22"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="54"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="W" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                <local:ScrubBox x:Name="LibraryW" Grid.Column="1" Minimum="1" Maximum="7680"
+                                                ValueChanged="LibraryValue_Changed" ToolTip="Width on the 1920 x 1080 screen"/>
+                                <TextBlock Grid.Column="2" Text="H" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                <local:ScrubBox x:Name="LibraryH" Grid.Column="3" Minimum="1" Maximum="4320"
+                                                ValueChanged="LibraryValue_Changed" ToolTip="Height on the 1920 x 1080 screen"/>
+                                <TextBlock Grid.Column="4" Text="Opacity" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                <local:ScrubBox x:Name="LibraryOpacity" Grid.Column="5" Minimum="0" Maximum="100"
+                                                ValueChanged="LibraryValue_Changed" ToolTip="Percent: 100 as the picture is, 0 invisible"/>
+                            </Grid>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Delete" Style="{StaticResource GhostButton}"
+                                        Height="22" FontSize="10.5" Padding="8,0" Margin="6,0,0,0"
+                                        Foreground="{StaticResource Bad}" Click="LibraryDelete_Click"
+                                        ToolTip="Delete the picture file from the graphics folder"/>
+                                <Button x:Name="LibraryHideButton" DockPanel.Dock="Right" Content="Hide" Style="{StaticResource GhostButton}"
+                                        Height="22" FontSize="10.5" Padding="8,0" Margin="6,0,0,0" Click="LibraryHide_Click"/>
+                                <Button DockPanel.Dock="Right" Content="Reset" Style="{StaticResource GhostButton}"
+                                        Height="22" FontSize="10.5" Padding="8,0" Margin="6,0,0,0" Click="LibraryReset_Click"
+                                        ToolTip="Back to its own size, fully solid, centred where it is dropped"/>
+                                <CheckBox x:Name="LibraryKeepShape" Content="Keep shape" IsChecked="True"
+                                          Foreground="{StaticResource Text}" VerticalAlignment="Center"
+                                          ToolTip="Change width and height together"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
                 </Grid>
 
                 <!-- The XML hot folder: where to watch, the one file it takes, how long a new one
@@ -1048,6 +1260,26 @@
                 Background="{StaticResource PanelDeep}" BorderBrush="{StaticResource Line}"
                 BorderThickness="1" CornerRadius="6">
             <Grid>
+                <!-- The layers' names, and adding and removing ingest layers, beside the lanes. -->
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="92"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.Resources>
+                    <Style x:Key="LaneHead" TargetType="Border">
+                        <Setter Property="Background" Value="#11161D"/>
+                        <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+                        <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                        <Setter Property="Padding" Value="7,0,4,0"/>
+                    </Style>
+                    <Style x:Key="LaneName" TargetType="TextBlock">
+                        <Setter Property="FontFamily" Value="Consolas"/>
+                        <Setter Property="FontSize" Value="9.5"/>
+                        <Setter Property="FontWeight" Value="Bold"/>
+                        <Setter Property="VerticalAlignment" Value="Center"/>
+                        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                    </Style>
+                </Grid.Resources>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="24"/>
                     <!-- The graphics lane: PNGs and GIFs laid over the programme, from the Graphics
@@ -1061,60 +1293,58 @@
                          has been inserted, so a plain recording gets the whole height for its
                          picture and its sound. -->
                     <RowDefinition x:Name="IngestRow" Height="0"/>
-                    <RowDefinition Height="*"/>
-                    <RowDefinition x:Name="IngestAudioRow" Height="0"/>
-                    <RowDefinition x:Name="AudioRow" Height="*"/>
+                    <!-- The capture media: one lane, picture and sound one block. Sized in code. -->
+                    <RowDefinition x:Name="CaptureRow" Height="80"/>
+                    <!-- Was the recording's sound lane; the sound is drawn in the capture media now. -->
+                    <RowDefinition x:Name="AudioRow" Height="0"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- The ruler drags too. It is the part of the timeline that most looks like
                      something you would grab. -->
-                <Canvas x:Name="RulerCanvas" Grid.Row="0" ClipToBounds="True"
+                <Canvas x:Name="RulerCanvas" Grid.Column="1" Grid.Row="0" ClipToBounds="True"
                         Background="#141920" SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Ruler_Click"
+                        MouseRightButtonUp="Ruler_RightClick"
                         MouseDown="Pan_Down" MouseMove="Pan_Move" MouseUp="Pan_Up"
                         MouseLeave="Pan_Leave"
-                        Cursor="Hand"
-                        ToolTip="Click to seek; hold and drag to scrub. Middle-drag to pan."/>
+                        Cursor="Hand"/>
 
                 <!-- ====================== the graphics lane ======================
                      Pictures over the programme. Drag the middle to move one, an edge to make it
                      longer or shorter; click to select it and set it in the properties. -->
-                <Canvas x:Name="GraphicsCanvas" Grid.Row="1" ClipToBounds="True"
+                <Canvas x:Name="GraphicsCanvas" Grid.Column="1" Grid.Row="1" ClipToBounds="True"
                         Background="#15131F" SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Graphics_Down" MouseMove="Graphics_Move"
                         MouseLeftButtonUp="Graphics_Up" LostMouseCapture="Graphics_LostCapture"
-                        MouseDown="Pan_Down" MouseUp="Pan_Up" MouseLeave="Pan_Leave"
-                        ToolTip="Graphics. Click to select, drag to move, drag an edge to change its length. Del removes."/>
+                        MouseDown="Pan_Down" MouseUp="Pan_Up" MouseLeave="Pan_Leave"/>
 
                 <!-- ====================== the XML lane ======================
                      When the XML hot folder's text is on the screen. The text itself is whatever
                      the file says at the time; these blocks say only when. -->
-                <Canvas x:Name="XmlCanvas" Grid.Row="2" ClipToBounds="True"
+                <Canvas x:Name="XmlCanvas" Grid.Column="1" Grid.Row="2" ClipToBounds="True"
                         Background="#13181A" SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Graphics_Down" MouseMove="Graphics_Move"
                         MouseLeftButtonUp="Graphics_Up" LostMouseCapture="Graphics_LostCapture"
-                        MouseDown="Pan_Down" MouseUp="Pan_Up" MouseLeave="Pan_Leave"
-                        ToolTip="XML text. Click to select, drag to move, drag an edge to change its length. Del removes."/>
+                        MouseDown="Pan_Down" MouseUp="Pan_Up" MouseLeave="Pan_Leave"/>
 
-                <!-- ====================== the ingest lane ======================
-                     The top lane, above the segments, because it is the picture that replaces or
-                     goes in among them. Only there once something has been inserted. Takes a drop
-                     from the Ingest list anywhere on the timeline, and this is where the result
-                     lands - its sound on the ingest audio lane under the segments. -->
-                <Canvas x:Name="IngestCanvas" Grid.Row="3" ClipToBounds="True"
+                <!-- ====================== the ingest layers ======================
+                     V1 at the bottom, each layer above it laid over what is below. Each layer is one
+                     lane: an item's picture on top, its sound underneath. Takes a drop from the
+                     Ingest list on the layer it is let go over. -->
+                <Canvas x:Name="IngestCanvas" Grid.Column="1" Grid.Row="3" ClipToBounds="True"
                         Background="#121823" AllowDrop="True"
                         SizeChanged="Timeline_SizeChanged"
                         DragOver="Overlay_DragOver" Drop="Overlay_Drop"
-                        MouseLeftButtonDown="Ingest_Click"
+                        MouseLeftButtonDown="Ingest_Click" MouseLeftButtonUp="Ingest_Up"
+                        LostMouseCapture="Ingest_LostCapture"
                         MouseDown="Pan_Down" MouseMove="Pan_Move" MouseUp="Pan_Up"
-                        MouseLeave="Pan_Leave"
-                        ToolTip="Ingest media. Click to seek and select. Del removes. Middle-drag to pan. Wheel to zoom."/>
+                        MouseLeave="Pan_Leave"/>
 
                 <!-- Left button puts the playhead somewhere; the middle button - the scroll
                      wheel pressed - drags the view itself, which is what a hand cursor over a
                      timeline means everywhere else. -->
-                <Canvas x:Name="TrackCanvas" Grid.Row="4" ClipToBounds="True"
+                <Canvas x:Name="TrackCanvas" Grid.Column="1" Grid.Row="4" ClipToBounds="True"
                         SizeChanged="Timeline_SizeChanged"
                         MouseLeftButtonDown="Timeline_Click" Background="Transparent"
                         PreviewMouseLeftButtonDown="Mark_Down" PreviewMouseMove="Mark_Move"
@@ -1123,20 +1353,12 @@
                         MouseDown="Pan_Down" MouseMove="Pan_Move" MouseUp="Pan_Up"
                         MouseLeave="Pan_Leave"/>
 
-                <!-- ==================== the ingest audio lane ====================
-                     The sound of each ingest item, item by item. A click picks up one item's
-                     sound, which [ and ] make quieter and louder. -->
-                <Canvas x:Name="IngestAudioCanvas" Grid.Row="5" ClipToBounds="True"
-                        Background="#10141C" AllowDrop="True"
-                        SizeChanged="Timeline_SizeChanged"
-                        DragOver="Overlay_DragOver" Drop="Overlay_Drop"
-                        MouseLeftButtonDown="IngestAudio_Click"
-                        MouseDown="Pan_Down" MouseMove="Pan_Move" MouseUp="Pan_Up"
-                        MouseLeave="Pan_Leave"
-                        ToolTip="The ingest media's sound. Click an item to pick up its sound; [ ] level."/>
 
-                <!-- ====================== the audio lane ======================
-                     The recording's own sound, under its picture. C cuts it at the playhead; a
+                <!-- ====================== the recording's sound ======================
+                     Over the capture media's own blocks, faint: picture and sound are one block,
+                     as one file. This canvas is see-through and takes no clicks - a click on the
+                     block is handled by the segments lane under it, and also picks up the piece
+                     of sound there. The recording's own sound. C cuts it at the playhead; a
                      click picks up the piece of the segment under it, between cuts (or the marked
                      range), which [ and ] make quieter and louder. Delete Scene takes the sound
                      out with the picture.
@@ -1144,39 +1366,60 @@
                      A recording with several sound tracks has a lane for each inside this one. A
                      click on a lane's name, or a double click in it, chooses that track and asks
                      whether it plays instantly or from a timecode. -->
-                <Canvas x:Name="AudioCanvas" Grid.Row="6" ClipToBounds="True"
-                        Background="#0E1512"
-                        SizeChanged="Timeline_SizeChanged"
-                        MouseLeftButtonDown="Audio_Click"
-                        MouseDown="Pan_Down" MouseMove="Pan_Move" MouseUp="Pan_Up"
-                        MouseLeave="Pan_Leave"
-                        ToolTip="The recording's sound, a lane for each track. Click a lane's name, or double-click in it, to choose which plays. Right-click a change to take it off. Click a segment to pick up its sound; C cuts at the playhead; [ ] level. Delete Scene takes out the sound with the picture."/>
+                <Canvas x:Name="AudioCanvas" Grid.Column="1" Grid.Row="4" ClipToBounds="True"
+                        Background="Transparent" IsHitTestVisible="False"
+                        SizeChanged="Timeline_SizeChanged"/>
 
-                <StackPanel x:Name="AudioButtons" Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Left"
-                            VerticalAlignment="Top" Margin="48,3,0,0">
-                    <Button Content="&#9986; Cut" Style="{StaticResource GhostButton}" Height="20"
-                            Padding="6,0" FontSize="10" Click="CutAudio_Click"
-                            ToolTip="Cut the sound at the playhead (C)"/>
-                    <Button Content="&#8722;dB" Style="{StaticResource GhostButton}" Height="20"
-                            Padding="6,0" FontSize="10" Margin="4,0,0,0" Click="AudioDown_Click"
-                            ToolTip="The sound picked up a decibel quieter ([)"/>
-                    <Button Content="+dB" Style="{StaticResource GhostButton}" Height="20"
-                            Padding="6,0" FontSize="10" Margin="4,0,0,0" Click="AudioUp_Click"
-                            ToolTip="The sound picked up a decibel louder (])"/>
-                </StackPanel>
+
+                <!-- ====================== the layers' names ======================
+                     One cell per layer, beside its lane: the graphics, the XML, each ingest layer
+                     (built in code, the top one first, each with its own remove button) and the
+                     capture media - its picture and its sound together, one layer. -->
+                <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource LaneHead}" Background="#141920" Padding="3,0">
+                    <Button x:Name="AddLayerButton" Content="+ LAYER" Style="{StaticResource GhostButton}"
+                            Height="18" Padding="6,0" FontSize="9.5" HorizontalAlignment="Stretch"
+                            Click="AddLayer_Click"/>
+                </Border>
+                <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource LaneHead}">
+                    <TextBlock Text="GRAPHICS" Style="{StaticResource LaneName}" Foreground="#C4B5FD"/>
+                </Border>
+                <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource LaneHead}">
+                    <TextBlock Text="XML" Style="{StaticResource LaneName}" Foreground="#5EEAD4"/>
+                </Border>
+                <Grid x:Name="LayerHeads" Grid.Row="3" Grid.Column="0"/>
+                <Border Grid.Row="4" Grid.RowSpan="2" Grid.Column="0" Style="{StaticResource LaneHead}" Padding="7,6,4,6">
+                    <Grid>
+                        <StackPanel VerticalAlignment="Top">
+                            <TextBlock Text="CAPTURE" Style="{StaticResource LaneName}" Foreground="{StaticResource Ok}"/>
+                            <TextBlock Text="MEDIA" Style="{StaticResource LaneName}" Foreground="{StaticResource Ok}"/>
+                        </StackPanel>
+                        <!-- The sound of the piece picked up: cut it at the playhead, quieter, louder. -->
+                        <StackPanel x:Name="AudioButtons" Orientation="Horizontal" VerticalAlignment="Bottom">
+                            <Button Content="&#9986;" Style="{StaticResource GhostButton}" Height="18" Width="24"
+                                    Padding="0" FontSize="10" Click="CutAudio_Click"
+                                    ToolTip="Cut the sound at the playhead (C)"/>
+                            <Button Content="&#8722;" Style="{StaticResource GhostButton}" Height="18" Width="24"
+                                    Padding="0" FontSize="10" Margin="3,0,0,0" Click="AudioDown_Click"
+                                    ToolTip="Quieter by 1 dB ([)"/>
+                            <Button Content="+" Style="{StaticResource GhostButton}" Height="18" Width="24"
+                                    Padding="0" FontSize="10" Margin="3,0,0,0" Click="AudioUp_Click"
+                                    ToolTip="Louder by 1 dB (])"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
 
                 <!-- Left-aligned with a margin rather than drawn on the canvas: it moves every
                      frame, and moving a margin does not rebuild the timeline under it. -->
                 <!-- Two markers, and they are not the same thing. The playhead is where the
                      operator is looking; the on-air marker is where the transmitter actually
                      is. Red is the one that matters on air. -->
-                <Rectangle x:Name="Playhead" Grid.Row="1" Grid.RowSpan="6" Width="1.5" HorizontalAlignment="Left"
+                <Rectangle x:Name="Playhead" Grid.Column="1" Grid.Row="1" Grid.RowSpan="5" Width="1.5" HorizontalAlignment="Left"
                            Fill="{StaticResource Tc}" Margin="0" IsHitTestVisible="False"/>
 
                 <!-- The no touch zone: from the transmitter to ten seconds ahead of it. What is in
                      it is about to go out, and its media is already being opened, so nothing in it
                      can be selected or changed. Moved like the marker, by margin, every frame. -->
-                <Border x:Name="NoTouchZone" Grid.Row="1" Grid.RowSpan="6" HorizontalAlignment="Left"
+                <Border x:Name="NoTouchZone" Grid.Column="1" Grid.Row="1" Grid.RowSpan="5" HorizontalAlignment="Left"
                         Background="#2EEF4444" BorderBrush="#88EF4444" BorderThickness="0,0,1,0"
                         Margin="0" IsHitTestVisible="False" Visibility="Collapsed"
                         ClipToBounds="True">
@@ -1185,16 +1428,47 @@
                                VerticalAlignment="Top" HorizontalAlignment="Left"/>
                 </Border>
 
-                <Rectangle x:Name="OnAirMarker" Grid.Row="1" Grid.RowSpan="6" Width="2" HorizontalAlignment="Left"
+                <Rectangle x:Name="OnAirMarker" Grid.Column="1" Grid.Row="1" Grid.RowSpan="5" Width="2" HorizontalAlignment="Left"
                            Fill="{StaticResource Bad}" Margin="0" IsHitTestVisible="False"
                            Visibility="Collapsed"/>
+
+                <!-- Mark in and mark out: a line down the whole timeline, ruler to sound, as long as
+                     the playhead's, with its name at the top. Either takes hold anywhere along it,
+                     or by its name, and drags left or right. Placed by margin, like the playhead. -->
+                <Grid x:Name="MarkInLine" Grid.Column="1" Grid.Row="0" Grid.RowSpan="6" Width="11" HorizontalAlignment="Left"
+                      Background="Transparent" Cursor="SizeWE" Visibility="Collapsed" Panel.ZIndex="20"
+                      MouseLeftButtonDown="MarkLine_Down" MouseMove="MarkLine_Move"
+                      MouseLeftButtonUp="MarkLine_Up" LostMouseCapture="MarkLine_LostCapture">
+                    <Rectangle Width="2" HorizontalAlignment="Center" Fill="{StaticResource Ok}"/>
+                </Grid>
+                <Border x:Name="MarkInTag" Grid.Column="1" Grid.Row="0" HorizontalAlignment="Left" VerticalAlignment="Top"
+                        Background="{StaticResource Ok}" CornerRadius="3,0,0,3" Padding="5,1,5,1" Margin="0,3,0,0"
+                        Cursor="SizeWE" Visibility="Collapsed" Panel.ZIndex="21"
+                        MouseLeftButtonDown="MarkLine_Down" MouseMove="MarkLine_Move"
+                        MouseLeftButtonUp="MarkLine_Up" LostMouseCapture="MarkLine_LostCapture">
+                    <TextBlock Text="MARK IN" FontFamily="Consolas" FontSize="9.5" FontWeight="Bold" Foreground="#0B0F14"/>
+                </Border>
+
+                <Grid x:Name="MarkOutLine" Grid.Column="1" Grid.Row="0" Grid.RowSpan="6" Width="11" HorizontalAlignment="Left"
+                      Background="Transparent" Cursor="SizeWE" Visibility="Collapsed" Panel.ZIndex="20"
+                      MouseLeftButtonDown="MarkLine_Down" MouseMove="MarkLine_Move"
+                      MouseLeftButtonUp="MarkLine_Up" LostMouseCapture="MarkLine_LostCapture">
+                    <Rectangle Width="2" HorizontalAlignment="Center" Fill="{StaticResource Ok}"/>
+                </Grid>
+                <Border x:Name="MarkOutTag" Grid.Column="1" Grid.Row="0" HorizontalAlignment="Left" VerticalAlignment="Top"
+                        Background="{StaticResource Ok}" CornerRadius="0,3,3,0" Padding="5,1,5,1" Margin="0,3,0,0"
+                        Cursor="SizeWE" Visibility="Collapsed" Panel.ZIndex="21"
+                        MouseLeftButtonDown="MarkLine_Down" MouseMove="MarkLine_Move"
+                        MouseLeftButtonUp="MarkLine_Up" LostMouseCapture="MarkLine_LostCapture">
+                    <TextBlock Text="MARK OUT" FontFamily="Consolas" FontSize="9.5" FontWeight="Bold" Foreground="#0B0F14"/>
+                </Border>
 
                 <!-- Details of whatever was last clicked: a bookmark's note, or a segment's
                      metadata. One card for both, because they answer the same question about
                      different things and two floating panels competing for the same corner
                      would be worse than one. Positioned near the click and dismissed by
                      clicking anywhere that is not a bookmark or a segment. -->
-                <Border x:Name="DetailsCard" Grid.Row="4" Visibility="Collapsed"
+                <Border x:Name="DetailsCard" Grid.Column="1" Grid.Row="4" Visibility="Collapsed"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Background="#F2141920" BorderBrush="{StaticResource Accent}"
                         BorderThickness="1" CornerRadius="5" Padding="11,9"
@@ -1220,7 +1494,7 @@
                 <!-- Only there when there is something to scroll: at the widest zoom the whole
                      day is across the window and a scrollbar would be a control that does
                      nothing. Its units are frames of the day, like everything else here. -->
-                <ScrollBar x:Name="TimeScroll" Grid.Row="7" Orientation="Horizontal"
+                <ScrollBar x:Name="TimeScroll" Grid.Column="1" Grid.Row="6" Orientation="Horizontal"
                            Height="18" Margin="0,2,0,0" Minimum="0"
                            SmallChange="1" Visibility="Collapsed"
                            Scroll="TimeScroll_Scroll"/>

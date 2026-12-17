@@ -14,7 +14,7 @@ Emerald uses a mix. There are **two SQLite databases**, both in the data folder:
 | Bookmarks | JSON, one file per day |
 | Recordings | Media files in dated folders |
 | Delay | Memory-mapped ring file |
-| Live Edit placements and levels | **Memory only. Lost when the window closes.** |
+| Live Edit placements, levels, sound cuts and graphics | `emerald.db`, table `liveedit_recording`, one row per capture recording (JSON). The XML feed set-up and picture templates are in `liveedit_value`. Not pruned by the log retention. |
 | EDL queue | **Memory only. Lost when the window closes.** |
 | Waveforms | Memory, and one small `.peaks` file per media file in `<data folder>\peaks` |
 | Probe results, codec names, picture lengths | Memory only |
