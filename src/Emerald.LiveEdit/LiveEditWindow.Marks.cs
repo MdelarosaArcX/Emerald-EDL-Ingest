@@ -39,7 +39,11 @@ public partial class LiveEditWindow
             // cover each other however close they are. Kept on screen at either edge.
             tag.Visibility = Visibility.Visible;
             tag.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            double tagWidth = tag.DesiredSize.Width;
+
+            // DesiredSize counts the tag's own margin, which is where it was last put: left in,
+            // the width grew with its last place, so the name jumped across its line or to the
+            // left edge - most of all zoomed out, where a mark moves far between draws.
+            double tagWidth = tag.DesiredSize.Width - tag.Margin.Left - tag.Margin.Right;
             double left = inPoint ? at - tagWidth + 1 : at + 1;
 
             if (left < 0) left = at + 1;

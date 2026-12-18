@@ -305,7 +305,7 @@ public partial class LiveEditWindow
             .Select(o => RulerSpan(o, items))
             .Where(s => start < s.To && start + frames > s.From)
             .OrderBy(s => Math.Abs(s.From - start))
-            .Cast<(long From, long To)?>()
+            .Select(s => ((long From, long To)?)s)
             .FirstOrDefault();
 
         return on is { } s ? (start - s.From <= s.To - start ? s.From : s.To) : null;
